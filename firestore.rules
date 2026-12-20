@@ -1,0 +1,54 @@
+rules_version = '2';
+
+// Who can read and change the household inventory: only the two accounts
+// below, identified by their Firebase user ID (UID). Find a UID in Firebase
+// console > Authentication > Users > "User UID" column.
+//
+// To add or swap an account, edit this list and run:
+//   firebase deploy --only firestore:rules
+//
+// Anyone else (even if they somehow get an account) sees nothing.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isHousehold() {
+      return request.auth != null
+        && request.auth.uid in [
+          'kRjtQ48hXJhQEQRONKuyEMu5bu83',
+          '23NGt5pf0cQkJs2XqzfpT5O1Ytq1'
+        ];
+    }
+
+    // Light sanity checks so a bug can't write junk.
+    function shortText(field, max) {
+      return request.resource.data[field] is string
+        && request.resource.data[field].size() <= max;
+    }
+
+    match /locations/{id} {
+      allow read, delete: if isHousehold();
+      allow create, update: if isHousehold()
+        && shortText('name', 80) && request.resource.data.name.size() > 0;
+    }
+
+    match /boxes/{id} {
+      allow read, delete: if isHousehold();
+      allow create, update: if isHousehold()
+        && shortText('code', 12) && shortText('label', 80);
+    }
+
+    match /items/{id} {
+      allow read, delete: if isHousehold();
+      allow create, update: if isHousehold()
+        && shortText('name', 200) && request.resource.data.name.size() > 0
+        // In a box, or loose in a place.
+        && (request.resource.data.boxId is string || request.resource.data.locationId is string);
+    }
+
+    // Everything else is closed.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

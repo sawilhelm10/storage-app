@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Box Tracker</title>
+  <meta name="description" content="Track what is in every storage box and where the box is.">
+  <meta name="theme-color" content="#1f4e4a">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Boxes">
+  <link rel="stylesheet" href="/css/styles.css">
+  <script type="module" src="/js/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a href="#/" class="brand">📦 Box Tracker</a>
+    <nav id="nav" hidden>
+      <a href="#/" data-nav="home">Boxes</a>
+      <a href="#/locations" data-nav="locations">Places</a>
+      <a href="#/labels" data-nav="labels">Labels</a>
+      <button id="signout" class="link">Sign out</button>
+    </nav>
+  </header>
+  <div id="offline" class="banner" hidden>You're offline. Changes are saved on this phone and will sync when you're back online.</div>
+  <main id="view"><p class="muted center">Loading…</p></main>
+  <dialog id="dlg"></dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
