@@ -1,1 +1,129 @@
-# storage-app
+# Box Tracker (storage-app)
+
+A phone-friendly web app for knowing what's in every storage box and where each box is.
+Built for one household: two logins, one shared inventory.
+
+- **Boxes** get a short code (B001, B002…) and a place (Garage, Attic, Storage unit…).
+- **Items** go in boxes. Type an item and press Enter; the keyboard stays up for the next one.
+- **Search** finds any item or box and tells you the box code and the place.
+- **Move** an item (or several at once) to another box, or a box to another place.
+- **Labels**: print QR labels. Scanning one with a phone camera opens that box.
+- **Works offline**: once you've signed in on a phone, the app opens, searches and accepts changes with no signal, then syncs when you're back online.
+- **Installable**: add it to your home screen and it opens like a normal app.
+
+## How it's built (and why)
+
+| Piece | What it does | Why this choice |
+|---|---|---|
+| Plain HTML, CSS, JavaScript in `public/` | The app itself | No build tools to install or break. What's in the folder is what gets served. |
+| Firebase Hosting | Serves the app at `https://storage-app-a6fa9.web.app` | Free, HTTPS by default (required for installing a PWA). |
+| Firebase Authentication (Email/Password) | The two logins | You create both accounts by hand; there's no public sign-up page. |
+| Cloud Firestore | The database | Syncs live between both phones and keeps an offline copy on each. |
+| `firestore.rules` | Who may read/write | The real lock on your data. Only the two listed emails get in. |
+| `public/sw.js` (service worker) | Saves the app's files on the phone | Lets the app open in a basement with no signal. |
+
+Files you'll touch most:
+
+- `public/js/firebase-config.js` – your Firebase project settings (already filled in).
+- `firestore.rules` – the two allowed emails (**you must edit this**, see step 4).
+- `public/sw.js` – bump `VERSION` whenever you change the app so phones pick up the new copy.
+
+## One-time setup (Windows)
+
+You only do steps 1–5 once.
+
+### 1. Turn on the Firebase pieces (in the browser)
+
+Open the [Firebase console](https://console.firebase.google.com/) and pick **storage-app-a6fa9**.
+
+1. **Build > Authentication > Get started > Sign-in method**: enable **Email/Password** (leave "Email link" off).
+2. **Authentication > Users > Add user**: add yourself, then add your wife. Pick temporary passwords; either of you can use "Forgot password?" in the app later.
+3. **Authentication > Settings > User actions**: untick **Enable create (sign-up)**. This stops strangers from creating accounts through Firebase directly. (The rules below would block them anyway; this is a second lock.)
+4. **Build > Firestore Database > Create database**: choose **production mode**, and a location close to you, such as `us-east4` (Northern Virginia). The location can't be changed later.
+
+### 2. Install Node.js and the Firebase command-line tool
+
+1. Install **Node.js LTS** from <https://nodejs.org> (accept the defaults).
+2. Open **PowerShell** (Start menu > type "PowerShell") and run:
+
+   ```powershell
+   npm install -g firebase-tools
+   ```
+
+   If you get *"running scripts is disabled on this system"*, run this once, answer **Y**, and try again:
+
+   ```powershell
+   Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+   ```
+
+3. Sign the tool into your Google account (a browser window opens):
+
+   ```powershell
+   firebase login
+   ```
+
+### 3. Get the code onto your computer
+
+Easiest way: install [GitHub Desktop](https://desktop.github.com/), sign in, then **File > Clone repository > sawilhelm10/storage-app**. Note the folder it clones into (usually `Documents\GitHub\storage-app`).
+
+### 4. Put your two emails in the rules
+
+Open `firestore.rules` in Notepad (or VS Code) and replace the two example emails with the exact emails of the two accounts from step 1, all lowercase:
+
+```
+request.auth.token.email in [
+  'you@gmail.com',
+  'her@gmail.com'
+];
+```
+
+### 5. Deploy
+
+In PowerShell, go to the folder and deploy everything (app + rules):
+
+```powershell
+cd "$HOME\Documents\GitHub\storage-app"
+firebase deploy
+```
+
+When it finishes it prints the address: **https://storage-app-a6fa9.web.app**. Open it and sign in.
+
+## Install it on your phones
+
+- **iPhone**: open the address in **Safari** > Share button > **Add to Home Screen**.
+- **Android**: open it in **Chrome** > ⋮ menu > **Install app** (or "Add to Home screen").
+
+Sign in once while you have signal. After that it works offline.
+
+Tip for QR labels on iPhone: the Camera app opens scanned links in Safari, not the home-screen app, and Safari keeps its own sign-in. So sign in once in Safari too, and scanning labels will drop you straight into the box.
+
+## Making changes later
+
+1. Edit the files (or have Claude open a pull request and merge it, then **Fetch/Pull** in GitHub Desktop).
+2. If anything in `public/` changed, open `public/sw.js` and bump `VERSION` (e.g. `"v1"` → `"v2"`).
+3. Run `firebase deploy` again. Phones get the new version the next time the app is opened online.
+
+Only changed the rules? `firebase deploy --only firestore:rules` is faster.
+
+## How the data is stored
+
+Three Firestore collections, all shared by the household:
+
+| Collection | Fields |
+|---|---|
+| `locations` | `name` |
+| `boxes` | `code` (e.g. `B007`), `num` (7), `label`, `locationId`, `notes` |
+| `items` | `name`, `qty`, `notes`, `boxId` |
+
+Every record also gets `createdAt`, `updatedAt` and `updatedBy` (the email of whoever last changed it).
+This maps directly onto a spreadsheet with columns like *Box, Item, Qty, Location, Notes*, which is how an import from Google Sheets would work.
+
+## Testing locally (optional)
+
+You don't need this to use the app. It runs the app against fake, local Firebase services so nothing touches your real data. It needs Java 21 or newer installed.
+
+```powershell
+firebase emulators:start
+```
+
+Then open <http://localhost:4000> (the emulator dashboard), add test users under **Authentication** using the two emails in `firestore.rules`, and open the app at <http://localhost:5000/?emulator>.

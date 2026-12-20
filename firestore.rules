@@ -1,0 +1,52 @@
+rules_version = '2';
+
+// Who can read and change the household inventory.
+//
+// SPENCER: replace the two example emails below with the exact emails of the
+// two accounts you created in Firebase console > Authentication > Users.
+// Use all lowercase. Then deploy with:  firebase deploy --only firestore:rules
+//
+// Anyone else (even if they somehow get an account) sees nothing.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isHousehold() {
+      return request.auth != null
+        && request.auth.token.email in [
+          'spencer@example.com',   // <-- your login email
+          'wife@example.com'       // <-- your wife's login email
+        ];
+    }
+
+    // Light sanity checks so a bug can't write junk.
+    function shortText(field, max) {
+      return request.resource.data[field] is string
+        && request.resource.data[field].size() <= max;
+    }
+
+    match /locations/{id} {
+      allow read, delete: if isHousehold();
+      allow create, update: if isHousehold()
+        && shortText('name', 80) && request.resource.data.name.size() > 0;
+    }
+
+    match /boxes/{id} {
+      allow read, delete: if isHousehold();
+      allow create, update: if isHousehold()
+        && shortText('code', 12) && shortText('label', 80);
+    }
+
+    match /items/{id} {
+      allow read, delete: if isHousehold();
+      allow create, update: if isHousehold()
+        && shortText('name', 200) && request.resource.data.name.size() > 0
+        && request.resource.data.boxId is string;
+    }
+
+    // Everything else is closed.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
