@@ -4,10 +4,12 @@
 // Data model (three Firestore collections, shared by the whole household):
 //   locations/{id}  { name }
 //   boxes/{id}      { code: "B007", num: 7, label, locationId, parentBoxId, full, notes }
-//   items/{id}      { name, qty, fragile, notes, boxId }
+//   items/{id}      { name, qty, fragile, notes, boxId OR locationId }
 //
 // A box is either in a place (locationId) or inside another box (parentBoxId),
-// never both. "full" is just a flag you set when a box can't take more.
+// never both. Same for an item: it's in a box (boxId), or stored loose in a
+// place with no box (locationId), like a treadmill in the storage unit.
+// "full" is just a flag you set when a box can't take more.
 //
 // Why load everything instead of querying? A household inventory is small
 // (hundreds to a few thousand items), so keeping it all in memory makes search
@@ -179,10 +181,17 @@ export function deleteBox(id) {
 }
 
 // Items
-export function addItem({ name, qty = 1, fragile = false, notes = "", boxId }) {
+/** "box:<id>" or "loc:<id>" -> the fields that say where an item is. */
+export function spotFields(spot) {
+  const [kind, id] = spot.split(":");
+  return kind === "box" ? { boxId: id, locationId: null } : { boxId: null, locationId: id || null };
+}
+
+export function addItem({ name, qty = 1, fragile = false, notes = "", boxId = null, locationId = null }) {
   const ref = newRef("items");
   fire(setDoc(ref, {
-    name: name.trim(), qty: Number(qty) || 1, fragile: !!fragile, notes: notes.trim(), boxId,
+    name: name.trim(), qty: Number(qty) || 1, fragile: !!fragile, notes: notes.trim(),
+    boxId: boxId || null, locationId: boxId ? null : locationId || null,
     createdAt: serverTimestamp(), ...stamp(),
   }));
   return ref.id;
@@ -190,9 +199,9 @@ export function addItem({ name, qty = 1, fragile = false, notes = "", boxId }) {
 export function updateItem(id, fields) {
   fire(updateDoc(doc(db, "items", id), { ...fields, ...stamp() }));
 }
-export function moveItems(ids, boxId) {
+export function moveItems(ids, spot) {
   const batch = writeBatch(db);
-  for (const id of ids) batch.update(doc(db, "items", id), { boxId, ...stamp() });
+  for (const id of ids) batch.update(doc(db, "items", id), { ...spotFields(spot), ...stamp() });
   fire(batch.commit());
 }
 export function deleteItem(id) {

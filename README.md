@@ -5,6 +5,8 @@ Built for one household: two logins, one shared inventory.
 
 - **Boxes** get a short code (B001, B002…) and a place (Garage, Attic, Storage unit…).
 - **Items** go in boxes, with an optional quantity, *Fragile* flag and notes. Type an item and press Enter; the keyboard stays up for the next one.
+- **Things not in a box** (furniture, a ladder) can sit directly in a place. Open the place from **Places** to add them.
+- **Boxes with no place**: leave a box's place blank if you'd rather not record it (e.g. a fire box).
 - **Boxes inside boxes**: move a box into another box (like a knick-knack box inside a bin), and mark a box **Full**.
 - **Search** finds any item or box and tells you the box code and the place.
 - **Move** an item (or several at once) to another box, or a box to another place.
@@ -107,7 +109,7 @@ Three Firestore collections, all shared by the household:
 |---|---|
 | `locations` | `name` |
 | `boxes` | `code` (e.g. `B007`), `num` (7), `label`, `locationId` or `parentBoxId` (a box inside another box), `full`, `notes` |
-| `items` | `name`, `qty`, `fragile`, `notes`, `boxId` |
+| `items` | `name`, `qty`, `fragile`, `notes`, and either `boxId` or `locationId` (stored loose in a place) |
 
 Every record also gets `createdAt`, `updatedAt` and `updatedBy` (the email of whoever last changed it).
 This matches the Google Sheets layout (bin name, location, then *Contents / Fragile / Notes* rows), which is how an import would work.

@@ -4,6 +4,7 @@
 // The app is one page. The part after "#" in the address picks the screen:
 //   #/              boxes grouped by place, plus search
 //   #/box/<id>      one box: its items, add / move / edit
+//   #/place/<id>    one place: its boxes, plus items stored there with no box
 //   #/locations     the places boxes live (garage, attic, storage unit...)
 //   #/labels        printable QR labels; #/labels/<id> preselects one box
 //
@@ -30,6 +31,8 @@ const byNum = (a, b) => (a.num || 0) - (b.num || 0);
 const sortedLocations = () => [...store.locations.values()].sort(byName);
 const sortedBoxes = () => [...store.boxes.values()].sort(byNum);
 const itemsIn = (boxId) => [...store.items.values()].filter((i) => i.boxId === boxId).sort(byName);
+/** Items sitting loose in a place, not in any box (treadmill, dining table…). */
+const looseItemsAt = (locId) => [...store.items.values()].filter((i) => !i.boxId && i.locationId === locId).sort(byName);
 const locationName = (id) => store.locations.get(id)?.name || "No place set";
 
 // A box can sit in a place, or inside another box (a "box within a box").
@@ -54,6 +57,26 @@ const fullBadge = (b) => (b.full ? ` <span class="badge">Full</span>` : "");
 const fragileBadge = (i) => (i.fragile ? ` <span class="badge fragile">Fragile</span>` : "");
 
 const boxTitle = (b) => `${b.code}${b.label ? " · " + b.label : ""}`;
+
+// Where an item is: a "spot" is either "box:<id>" or "loc:<id>" (loose in a place).
+const itemSpot = (i) => (i.boxId ? `box:${i.boxId}` : `loc:${i.locationId || ""}`);
+const spotName = (spot) => {
+  const [kind, id] = spot.split(":");
+  return kind === "box" ? boxTitle(store.boxes.get(id) || { code: "?" }) : locationName(id);
+};
+function itemWhere(i) {
+  const b = i.boxId && store.boxes.get(i.boxId);
+  if (i.boxId) return b ? (placeIdOf(b) || b.parentBoxId ? `${boxTitle(b)} · ${whereBox(b)}` : boxTitle(b)) : "Box missing";
+  return `${locationName(i.locationId)} (not in a box)`;
+}
+const itemLink = (i) => (i.boxId ? `#/box/${i.boxId}` : `#/place/${i.locationId}`);
+function spotOptions(selected, excludeSpot = "") {
+  const opt = (value, text) => value === excludeSpot ? ""
+    : `<option value="${esc(value)}" ${value === selected ? "selected" : ""}>${esc(text)}</option>`;
+  return `
+    <optgroup label="In a box">${sortedBoxes().map((b) => opt(`box:${b.id}`, `${boxTitle(b)} (${whereBox(b)})`)).join("")}</optgroup>
+    <optgroup label="Loose in a place (no box)">${sortedLocations().map((l) => opt(`loc:${l.id}`, l.name)).join("")}</optgroup>`;
+}
 
 function countItemsByBox() {
   const counts = new Map();
@@ -114,10 +137,6 @@ const locationOptions = (selected) =>
   sortedLocations().map((l) =>
     `<option value="${esc(l.id)}" ${l.id === selected ? "selected" : ""}>${esc(l.name)}</option>`).join("");
 
-const boxOptions = (selected) =>
-  sortedBoxes().map((b) =>
-    `<option value="${esc(b.id)}" ${b.id === selected ? "selected" : ""}>${esc(boxTitle(b))} (${esc(whereBox(b))})</option>`).join("");
-
 // ---------------- shared dialogs ----------------
 
 async function newBoxDialog(presetLocationId = "") {
@@ -158,7 +177,7 @@ async function itemDialog(item) {
       <label>How many <input name="qty" type="number" min="1" inputmode="numeric" value="${esc(item.qty || 1)}"></label>
       <label class="check"><input type="checkbox" name="fragile" ${item.fragile ? "checked" : ""}> Fragile</label>
       <label>Notes <textarea name="notes" rows="2" maxlength="500" placeholder="e.g. wrapped in the blue towel">${esc(item.notes)}</textarea></label>
-      <label>In box <select name="boxId">${boxOptions(item.boxId)}</select></label>`,
+      <label>Where <select name="spot">${spotOptions(itemSpot(item))}</select></label>`,
   });
   if (action === "delete") {
     db.deleteItem(item.id);
@@ -166,9 +185,9 @@ async function itemDialog(item) {
   } else if (action === "ok") {
     db.updateItem(item.id, {
       name: data.name.trim(), qty: Number(data.qty) || 1, fragile: data.fragile === "on",
-      notes: data.notes.trim(), boxId: data.boxId,
+      notes: data.notes.trim(), ...db.spotFields(data.spot),
     });
-    if (data.boxId !== item.boxId) toast(`Moved to ${boxTitle(store.boxes.get(data.boxId))}`);
+    if (data.spot !== itemSpot(item)) toast(`Moved to ${spotName(data.spot)}`);
   }
 }
 
@@ -208,7 +227,11 @@ screens.home = {
 
 function renderBoxList() {
   const boxes = sortedBoxes();
-  if (!boxes.length) {
+  const loose = new Map();
+  for (const i of store.items.values()) {
+    if (!i.boxId && store.locations.has(i.locationId)) loose.set(i.locationId, (loose.get(i.locationId) || 0) + 1);
+  }
+  if (!boxes.length && !loose.size) {
     return `<div class="empty">
       <p><strong>No boxes yet.</strong></p>
       <p>Tap <em>+ New box</em>, then list what you pack into it.
@@ -222,12 +245,18 @@ function renderBoxList() {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(b);
   }
-  const order = [...sortedLocations().map((l) => l.id), ""].filter((k) => groups.has(k));
+  const order = [...sortedLocations().map((l) => l.id), ""].filter((k) => groups.has(k) || loose.has(k));
   return order.map((key) => `
     <section class="group">
-      <h2>${esc(key ? locationName(key) : "No place set")} <span class="muted">(${groups.get(key).length})</span></h2>
+      <h2>${key ? `<a href="#/place/${esc(key)}">${esc(locationName(key))}</a>` : "No place set"}
+        <span class="muted">(${plural((groups.get(key) || []).length, "box", "boxes")})</span></h2>
       <ul class="list">
-        ${groups.get(key).map((b) => `
+        ${loose.has(key) ? `<li><a class="row" href="#/place/${esc(key)}">
+            <span class="code loose">📍</span>
+            <span class="grow">Not in a box</span>
+            <span class="muted">${plural(loose.get(key), "item")}</span>
+          </a></li>` : ""}
+        ${(groups.get(key) || []).map((b) => `
           <li><a class="row" href="#/box/${esc(b.id)}">
             <span class="code">${esc(b.code)}</span>
             <span class="grow">${esc(b.label || "Untitled box")}${fullBadge(b)}${b.parentBoxId ? `<span class="where">${esc(whereBox(b))}</span>` : ""}</span>
@@ -247,7 +276,7 @@ function renderSearch(q) {
     matches(`${b.code} ${b.label} ${b.notes}`.toLowerCase()));
   const itemHits = [...store.items.values()].filter((i) => {
     const b = store.boxes.get(i.boxId);
-    return matches(`${i.name} ${i.notes} ${b?.code ?? ""} ${b?.label ?? ""}`.toLowerCase());
+    return matches(`${i.name} ${i.notes} ${b?.code ?? ""} ${b?.label ?? ""} ${i.boxId ? "" : locationName(i.locationId)}`.toLowerCase());
   }).sort(byName);
 
   if (!boxHits.length && !itemHits.length) {
@@ -258,11 +287,11 @@ function renderSearch(q) {
     html += `<section class="group"><h2>Items <span class="muted">(${itemHits.length})</span></h2><ul class="list">
       ${itemHits.slice(0, 200).map((i) => {
         const b = store.boxes.get(i.boxId);
-        return `<li><a class="row" href="#/box/${esc(i.boxId)}">
+        return `<li><a class="row" href="${esc(itemLink(i))}">
           <span class="grow"><strong>${esc(i.name)}</strong>${i.qty > 1 ? ` <span class="muted">×${esc(i.qty)}</span>` : ""}${fragileBadge(i)}
-            <span class="where">${b ? `${esc(boxTitle(b))} · <span class="place">${esc(whereBox(b))}</span>` : "Box missing"}</span>
+            <span class="where place">${esc(itemWhere(i))}</span>
           </span>
-          <span class="code">${esc(b?.code ?? "?")}</span>
+          ${i.boxId ? `<span class="code">${esc(b?.code ?? "?")}</span>` : `<span class="code loose">📍</span>`}
         </a></li>`;
       }).join("")}
     </ul></section>`;
@@ -271,143 +300,182 @@ function renderSearch(q) {
     html += `<section class="group"><h2>Boxes <span class="muted">(${boxHits.length})</span></h2><ul class="list">
       ${boxHits.map((b) => `<li><a class="row" href="#/box/${esc(b.id)}">
         <span class="code">${esc(b.code)}</span>
-        <span class="grow">${esc(b.label || "Untitled box")}${fullBadge(b)}<span class="where place">${esc(whereBox(b))}</span></span>
+        <span class="grow">${esc(b.label || "Untitled box")}${fullBadge(b)}${placeIdOf(b) || b.parentBoxId ? `<span class="where place">${esc(whereBox(b))}</span>` : ""}</span>
       </a></li>`).join("")}
     </ul></section>`;
   }
   return html;
 }
 
-screens.box = {
-  mount(id) {
-    this.id = id;
-    this.selecting = false;
-    this.selected = new Set();
-    view.innerHTML = `
-      <div id="boxHead"></div>
-      <form id="addItem" class="add-row" autocomplete="off">
-        <input name="name" placeholder="Add an item…" required maxlength="200" enterkeyhint="done" aria-label="Item name">
-        <input name="qty" type="number" min="1" value="1" inputmode="numeric" aria-label="How many" class="qty">
-        <label class="fragile-toggle"><input type="checkbox" name="fragile"> Fragile</label>
-        <button class="primary">Add</button>
-      </form>
-      <div id="boxItems"></div>`;
-    $("#addItem").addEventListener("submit", (e) => {
-      e.preventDefault();
-      const f = e.target;
-      if (!f.name.value.trim()) return;
-      db.addItem({ name: f.name.value, qty: f.qty.value, fragile: f.fragile.checked, boxId: this.id });
-      // Keep the keyboard up so you can type the next thing you pack.
-      f.name.value = "";
-      f.qty.value = 1;
-      f.fragile.checked = false;
-      f.name.focus();
-    });
-    view.addEventListener("click", this.onClick = (e) => this.click(e));
-    this.update();
-  },
-  unmount() {
-    view.removeEventListener("click", this.onClick);
-  },
-  update() {
-    const box = store.boxes.get(this.id);
-    if (!box) {
-      $("#boxHead").innerHTML = store.loaded.boxes
-        ? `<div class="empty"><p>This box doesn't exist anymore.</p><p><a href="#/">Back to boxes</a></p></div>`
-        : `<p class="muted">Loading…</p>`;
-      $("#addItem").hidden = true;
-      $("#boxItems").innerHTML = "";
-      return;
-    }
-    $("#addItem").hidden = false;
-    const items = itemsIn(this.id);
-    // Drop selections for items that were moved or deleted meanwhile.
-    for (const sid of this.selected) if (!items.some((i) => i.id === sid)) this.selected.delete(sid);
+/**
+ * One screen for both a box (#/box/<id>) and a place (#/place/<id>): a header,
+ * an add-item row, the boxes inside, and the items. A place's items are the
+ * loose ones that aren't in any box.
+ */
+function containerScreen(kind) {
+  return {
+    mount(id) {
+      this.id = id;
+      this.spot = `${kind === "box" ? "box" : "loc"}:${id}`;
+      this.selecting = false;
+      this.selected = new Set();
+      view.innerHTML = `
+        <div id="boxHead"></div>
+        <form id="addItem" class="add-row" autocomplete="off">
+          <input name="name" placeholder="${kind === "box" ? "Add an item…" : "Add an item stored here without a box…"}" required maxlength="200" enterkeyhint="done" aria-label="Item name">
+          <input name="qty" type="number" min="1" value="1" inputmode="numeric" aria-label="How many" class="qty">
+          <label class="fragile-toggle"><input type="checkbox" name="fragile"> Fragile</label>
+          <button class="primary">Add</button>
+        </form>
+        <div id="boxItems"></div>`;
+      $("#addItem").addEventListener("submit", (e) => {
+        e.preventDefault();
+        const f = e.target;
+        if (!f.name.value.trim()) return;
+        db.addItem({ name: f.name.value, qty: f.qty.value, fragile: f.fragile.checked, ...db.spotFields(this.spot) });
+        // Keep the keyboard up so you can type the next thing you pack.
+        f.name.value = "";
+        f.qty.value = 1;
+        f.fragile.checked = false;
+        f.name.focus();
+      });
+      view.addEventListener("click", this.onClick = (e) => this.click(e));
+      this.update();
+    },
+    unmount() {
+      view.removeEventListener("click", this.onClick);
+    },
+    thing() {
+      return kind === "box" ? store.boxes.get(this.id) : store.locations.get(this.id);
+    },
+    update() {
+      const thing = this.thing();
+      if (!thing) {
+        $("#boxHead").innerHTML = store.loaded.boxes && store.loaded.locations
+          ? `<div class="empty"><p>This ${kind === "box" ? "box" : "place"} doesn't exist anymore.</p><p><a href="#/">Back to boxes</a></p></div>`
+          : `<p class="muted">Loading…</p>`;
+        $("#addItem").hidden = true;
+        $("#boxItems").innerHTML = "";
+        return;
+      }
+      $("#addItem").hidden = false;
+      const items = kind === "box" ? itemsIn(this.id) : looseItemsAt(this.id);
+      // Drop selections for items that were moved or deleted meanwhile.
+      for (const sid of this.selected) if (!items.some((i) => i.id === sid)) this.selected.delete(sid);
 
-    $("#boxHead").innerHTML = `
-      <a href="#/" class="back">‹ All boxes</a>
-      <div class="box-head">
-        <div class="code big">${esc(box.code)}</div>
-        <div class="grow">
-          <h1>${esc(box.label || "Untitled box")}${fullBadge(box)}</h1>
-          <div class="place">📍 ${box.parentBoxId && store.boxes.has(box.parentBoxId)
-            ? `Inside <a href="#/box/${esc(box.parentBoxId)}">${esc(boxTitle(store.boxes.get(box.parentBoxId)))}</a> · ${esc(locationName(placeIdOf(box)))}`
-            : esc(locationName(box.locationId))}</div>
-          ${box.notes ? `<p class="muted">${esc(box.notes)}</p>` : ""}
+      $("#boxHead").innerHTML = kind === "box" ? boxHeader(thing) : placeHeader(thing);
+
+      const kids = kind === "box"
+        ? childBoxes(this.id)
+        : sortedBoxes().filter((b) => !b.parentBoxId && b.locationId === this.id);
+      const kidsHtml = kids.length ? `
+        <h2>${kind === "box" ? "Boxes inside this one" : `${plural(kids.length, "box", "boxes")} here`}</h2>
+        <ul class="list nested">${kids.map((b) => `<li><a class="row" href="#/box/${esc(b.id)}">
+          <span class="code">${esc(b.code)}</span><span class="grow">${esc(b.label || "Untitled box")}${fullBadge(b)}</span>
+          <span class="muted">${plural(itemsIn(b.id).length, "item")}</span></a></li>`).join("")}</ul>` : "";
+      const itemsLabel = kind === "box" ? "item" : "item not in a box";
+      if (!items.length) {
+        $("#boxItems").innerHTML = kidsHtml + `<div class="empty"><p>${kind === "box"
+          ? "No loose items. Type above to add what's inside."
+          : "No items stored here outside a box. Type above to add one (furniture, a ladder…)."}</p></div>`;
+        return;
+      }
+      $("#boxItems").innerHTML = kidsHtml + `
+        <div class="list-head">
+          <h2>${plural(items.length, itemsLabel, kind === "box" ? "items" : "items not in a box")}</h2>
+          ${this.selecting
+            ? `<span><button data-act="moveSelected" class="primary" ${this.selected.size ? "" : "disabled"}>Move ${this.selected.size || ""} to…</button>
+               <button data-act="cancelSelect" class="secondary">Done</button></span>`
+            : `<button data-act="startSelect" class="link">Move several…</button>`}
         </div>
-      </div>
-      <div class="toolbar">
-        <button data-act="moveBox" class="secondary">Move box</button>
-        <button data-act="editBox" class="secondary">Edit</button>
-        <a href="#/labels/${esc(box.id)}" class="button secondary">Print label</a>
-      </div>`;
+        <ul class="list">
+          ${items.map((i) => `
+            <li><div class="row ${this.selecting ? "" : "tappable"}" data-item="${esc(i.id)}">
+              ${this.selecting ? `<input type="checkbox" data-check="${esc(i.id)}" ${this.selected.has(i.id) ? "checked" : ""} aria-label="Select ${esc(i.name)}">` : ""}
+              <span class="grow">${esc(i.name)}${fragileBadge(i)}${i.notes ? `<span class="where">${esc(i.notes)}</span>` : ""}</span>
+              ${i.qty > 1 ? `<span class="muted">×${esc(i.qty)}</span>` : ""}
+            </div></li>`).join("")}
+        </ul>`;
+    },
+    async click(e) {
+      const thing = this.thing();
+      if (!thing) return;
+      const check = e.target.closest("[data-check]");
+      if (check) {
+        check.checked ? this.selected.add(check.dataset.check) : this.selected.delete(check.dataset.check);
+        return this.update();
+      }
+      const row = e.target.closest("[data-item]");
+      if (row && this.selecting) {
+        const id = row.dataset.item;
+        this.selected.has(id) ? this.selected.delete(id) : this.selected.add(id);
+        return this.update();
+      }
+      if (row) return itemDialog(store.items.get(row.dataset.item));
 
-    const kids = childBoxes(this.id);
-    const kidsHtml = kids.length ? `
-      <h2>Boxes inside this one</h2>
-      <ul class="list nested">${kids.map((b) => `<li><a class="row" href="#/box/${esc(b.id)}">
-        <span class="code">${esc(b.code)}</span><span class="grow">${esc(b.label || "Untitled box")}${fullBadge(b)}</span>
-        <span class="muted">${plural(itemsIn(b.id).length, "item")}</span></a></li>`).join("")}</ul>` : "";
-    if (!items.length) {
-      $("#boxItems").innerHTML = kidsHtml + `<div class="empty"><p>No loose items. Type above to add what's inside.</p></div>`;
-      return;
-    }
-    $("#boxItems").innerHTML = kidsHtml + `
-      <div class="list-head">
-        <h2>${items.length} item${items.length === 1 ? "" : "s"}</h2>
-        ${this.selecting
-          ? `<span><button data-act="moveSelected" class="primary" ${this.selected.size ? "" : "disabled"}>Move ${this.selected.size || ""} to…</button>
-             <button data-act="cancelSelect" class="secondary">Done</button></span>`
-          : `<button data-act="startSelect" class="link">Move several…</button>`}
-      </div>
-      <ul class="list">
-        ${items.map((i) => `
-          <li><div class="row ${this.selecting ? "" : "tappable"}" data-item="${esc(i.id)}">
-            ${this.selecting ? `<input type="checkbox" data-check="${esc(i.id)}" ${this.selected.has(i.id) ? "checked" : ""} aria-label="Select ${esc(i.name)}">` : ""}
-            <span class="grow">${esc(i.name)}${fragileBadge(i)}${i.notes ? `<span class="where">${esc(i.notes)}</span>` : ""}</span>
-            ${i.qty > 1 ? `<span class="muted">×${esc(i.qty)}</span>` : ""}
-          </div></li>`).join("")}
-      </ul>`;
-  },
-  async click(e) {
-    const box = store.boxes.get(this.id);
-    if (!box) return;
-    const check = e.target.closest("[data-check]");
-    if (check) {
-      check.checked ? this.selected.add(check.dataset.check) : this.selected.delete(check.dataset.check);
-      return this.update();
-    }
-    const row = e.target.closest("[data-item]");
-    if (row && this.selecting) {
-      const id = row.dataset.item;
-      this.selected.has(id) ? this.selected.delete(id) : this.selected.add(id);
-      return this.update();
-    }
-    if (row) return itemDialog(store.items.get(row.dataset.item));
+      const act = e.target.closest("[data-act]")?.dataset.act;
+      if (act === "startSelect") { this.selecting = true; this.selected.clear(); this.update(); }
+      if (act === "cancelSelect") { this.selecting = false; this.selected.clear(); this.update(); }
+      if (act === "moveSelected") await this.moveSelected();
+      if (act === "moveBox") await moveBoxDialog(thing);
+      if (act === "editBox") await editBoxDialog(thing);
+      if (act === "editPlace") await editPlaceDialog(thing);
+      if (act === "newBoxHere") await newBoxDialog(this.id);
+    },
+    async moveSelected() {
+      const n = this.selected.size;
+      const { action, data } = await formDialog({
+        title: `Move ${plural(n, "item")}`,
+        submit: "Move",
+        body: `<label>To <select name="spot">${spotOptions("", this.spot)}</select></label>`,
+      });
+      if (action !== "ok" || !data.spot || data.spot === this.spot) return;
+      db.moveItems([...this.selected], data.spot);
+      toast(`Moved to ${spotName(data.spot)}`);
+      this.selecting = false;
+      this.selected.clear();
+      this.update();
+    },
+  };
+}
 
-    const act = e.target.closest("[data-act]")?.dataset.act;
-    if (act === "startSelect") { this.selecting = true; this.selected.clear(); this.update(); }
-    if (act === "cancelSelect") { this.selecting = false; this.selected.clear(); this.update(); }
-    if (act === "moveSelected") await this.moveSelected();
-    if (act === "moveBox") await moveBoxDialog(box);
-    if (act === "editBox") await editBoxDialog(box);
-  },
-  async moveSelected() {
-    const others = sortedBoxes().filter((b) => b.id !== this.id);
-    if (!others.length) return toast("Create another box first.");
-    const { action, data } = await formDialog({
-      title: `Move ${this.selected.size} item${this.selected.size === 1 ? "" : "s"}`,
-      submit: "Move",
-      body: `<label>To box <select name="boxId">${boxOptions(others[0].id)}</select></label>`,
-    });
-    if (action !== "ok" || data.boxId === this.id) return;
-    db.moveItems([...this.selected], data.boxId);
-    toast(`Moved to ${boxTitle(store.boxes.get(data.boxId))}`);
-    this.selecting = false;
-    this.selected.clear();
-    this.update();
-  },
-};
+function boxHeader(box) {
+  return `
+    <a href="#/" class="back">‹ All boxes</a>
+    <div class="box-head">
+      <div class="code big">${esc(box.code)}</div>
+      <div class="grow">
+        <h1>${esc(box.label || "Untitled box")}${fullBadge(box)}</h1>
+        <div class="place">📍 ${box.parentBoxId && store.boxes.has(box.parentBoxId)
+          ? `Inside <a href="#/box/${esc(box.parentBoxId)}">${esc(boxTitle(store.boxes.get(box.parentBoxId)))}</a> · ${esc(locationName(placeIdOf(box)))}`
+          : box.locationId && store.locations.has(box.locationId)
+            ? `<a href="#/place/${esc(box.locationId)}">${esc(locationName(box.locationId))}</a>`
+            : "No place set"}</div>
+        ${box.notes ? `<p class="muted">${esc(box.notes)}</p>` : ""}
+      </div>
+    </div>
+    <div class="toolbar">
+      <button data-act="moveBox" class="secondary">Move box</button>
+      <button data-act="editBox" class="secondary">Edit</button>
+      <a href="#/labels/${esc(box.id)}" class="button secondary">Print label</a>
+    </div>`;
+}
+
+function placeHeader(loc) {
+  return `
+    <a href="#/locations" class="back">‹ All places</a>
+    <div class="box-head">
+      <div class="code big loose">📍</div>
+      <div class="grow"><h1>${esc(loc.name)}</h1></div>
+    </div>
+    <div class="toolbar">
+      <button data-act="newBoxHere" class="secondary">+ New box here</button>
+      <button data-act="editPlace" class="secondary">Rename</button>
+    </div>`;
+}
+
+screens.box = containerScreen("box");
+screens.place = containerScreen("place");
 
 async function moveBoxDialog(box) {
   // A box can't go inside itself or inside a box that's already inside it.
@@ -463,14 +531,10 @@ screens.locations = {
   mount() {
     view.innerHTML = `
       <h1>Places</h1>
-      <p class="muted">Where boxes live: garage, attic, storage unit, closet shelf…</p>
+      <p class="muted">Where things live: garage, attic, storage unit, closet shelf… Tap a place to see its boxes and anything stored there without a box.</p>
       <div class="toolbar"><button id="newLoc" class="primary">+ New place</button></div>
       <div id="locList"></div>`;
     $("#newLoc").addEventListener("click", newLocationDialog);
-    $("#locList").addEventListener("click", (e) => {
-      const id = e.target.closest("[data-loc]")?.dataset.loc;
-      if (id) this.edit(store.locations.get(id));
-    });
     this.update();
   },
   update() {
@@ -478,27 +542,36 @@ screens.locations = {
     if (!el) return;
     const locs = sortedLocations();
     const boxCount = new Map();
-    for (const b of store.boxes.values()) boxCount.set(b.locationId, (boxCount.get(b.locationId) || 0) + 1);
+    for (const b of store.boxes.values()) {
+      const pid = placeIdOf(b);
+      boxCount.set(pid, (boxCount.get(pid) || 0) + 1);
+    }
     el.innerHTML = locs.length
-      ? `<ul class="list">${locs.map((l) => `
-          <li><div class="row tappable" data-loc="${esc(l.id)}">
+      ? `<ul class="list">${locs.map((l) => {
+          const loose = looseItemsAt(l.id).length;
+          return `<li><a class="row" href="#/place/${esc(l.id)}">
             <span class="grow">${esc(l.name)}</span>
-            <span class="muted">${plural(boxCount.get(l.id) || 0, "box", "boxes")}</span>
-          </div></li>`).join("")}</ul>`
+            <span class="muted">${plural(boxCount.get(l.id) || 0, "box", "boxes")}${loose ? ` · ${plural(loose, "loose item")}` : ""}</span>
+          </a></li>`;
+        }).join("")}</ul>`
       : `<div class="empty"><p>No places yet.</p></div>`;
   },
-  async edit(loc) {
-    const used = [...store.boxes.values()].some((b) => b.locationId === loc.id);
-    const { action, data } = await formDialog({
-      title: "Edit place",
-      danger: used ? null : "Delete",
-      body: `<label>Name <input name="name" required maxlength="80" value="${esc(loc.name)}"></label>
-        ${used ? `<p class="hint">Boxes are stored here, so it can't be deleted. Move them first.</p>` : ""}`,
-    });
-    if (action === "delete" && !used) db.deleteLocation(loc.id);
-    if (action === "ok" && data.name.trim()) db.renameLocation(loc.id, data.name);
-  },
 };
+
+async function editPlaceDialog(loc) {
+  const used = [...store.boxes.values()].some((b) => b.locationId === loc.id) || looseItemsAt(loc.id).length > 0;
+  const { action, data } = await formDialog({
+    title: "Edit place",
+    danger: used ? null : "Delete",
+    body: `<label>Name <input name="name" required maxlength="80" value="${esc(loc.name)}"></label>
+      ${used ? `<p class="hint">Things are stored here, so it can't be deleted. Move them first.</p>` : ""}`,
+  });
+  if (action === "delete" && !used) {
+    db.deleteLocation(loc.id);
+    location.hash = "#/locations";
+  }
+  if (action === "ok" && data.name.trim()) db.renameLocation(loc.id, data.name);
+}
 
 screens.labels = {
   mount(preselect) {
@@ -650,14 +723,15 @@ function route() {
   }
   const [, name = "", arg] = (location.hash || "#/").split("/");
   const screen = name === "box" && arg ? screens.box
-    : name === "locations" ? screens.locations
+    : name === "place" && arg ? screens.place
+    : name === "locations" || name === "place" ? screens.locations
     : name === "labels" ? screens.labels
     : screens.home;
   current?.unmount?.();
   current = screen;
   screen.mount(arg ? decodeURIComponent(arg) : undefined);
   document.querySelectorAll("[data-nav]").forEach((a) =>
-    a.classList.toggle("active", a.dataset.nav === (name || "home")));
+    a.classList.toggle("active", a.dataset.nav === ({ "": "home", box: "home", place: "locations" }[name] ?? name)));
   window.scrollTo(0, 0);
 }
 

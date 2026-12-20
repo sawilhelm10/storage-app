@@ -42,7 +42,8 @@ service cloud.firestore {
       allow read, delete: if isHousehold();
       allow create, update: if isHousehold()
         && shortText('name', 200) && request.resource.data.name.size() > 0
-        && request.resource.data.boxId is string;
+        // In a box, or loose in a place.
+        && (request.resource.data.boxId is string || request.resource.data.locationId is string);
     }
 
     // Everything else is closed.
