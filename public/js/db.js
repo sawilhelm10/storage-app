@@ -3,8 +3,11 @@
 //
 // Data model (three Firestore collections, shared by the whole household):
 //   locations/{id}  { name }
-//   boxes/{id}      { code: "B007", num: 7, label, locationId, notes }
-//   items/{id}      { name, qty, notes, boxId }
+//   boxes/{id}      { code: "B007", num: 7, label, locationId, parentBoxId, full, notes }
+//   items/{id}      { name, qty, fragile, notes, boxId }
+//
+// A box is either in a place (locationId) or inside another box (parentBoxId),
+// never both. "full" is just a flag you set when a box can't take more.
 //
 // Why load everything instead of querying? A household inventory is small
 // (hundreds to a few thousand items), so keeping it all in memory makes search
@@ -159,7 +162,7 @@ export function addBox({ label, locationId, notes = "" }) {
   const ref = newRef("boxes");
   const num = nextBoxNumber();
   fire(setDoc(ref, {
-    num, code: formatCode(num), label: label.trim(), locationId: locationId || null,
+    num, code: formatCode(num), label: label.trim(), locationId: locationId || null, parentBoxId: null, full: false,
     notes: notes.trim(), createdAt: serverTimestamp(), ...stamp(),
   }));
   return ref.id;
@@ -167,18 +170,19 @@ export function addBox({ label, locationId, notes = "" }) {
 export function updateBox(id, fields) {
   fire(updateDoc(doc(db, "boxes", id), { ...fields, ...stamp() }));
 }
-export function moveBox(id, locationId) {
-  updateBox(id, { locationId: locationId || null });
+/** Move a box to a place ({ locationId }) or inside another box ({ parentBoxId }). */
+export function moveBox(id, { locationId = null, parentBoxId = null }) {
+  updateBox(id, { locationId: parentBoxId ? null : locationId || null, parentBoxId: parentBoxId || null });
 }
 export function deleteBox(id) {
   fire(deleteDoc(doc(db, "boxes", id)));
 }
 
 // Items
-export function addItem({ name, qty = 1, notes = "", boxId }) {
+export function addItem({ name, qty = 1, fragile = false, notes = "", boxId }) {
   const ref = newRef("items");
   fire(setDoc(ref, {
-    name: name.trim(), qty: Number(qty) || 1, notes: notes.trim(), boxId,
+    name: name.trim(), qty: Number(qty) || 1, fragile: !!fragile, notes: notes.trim(), boxId,
     createdAt: serverTimestamp(), ...stamp(),
   }));
   return ref.id;

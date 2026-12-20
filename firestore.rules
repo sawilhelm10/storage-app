@@ -1,10 +1,11 @@
 rules_version = '2';
 
-// Who can read and change the household inventory.
+// Who can read and change the household inventory: only the two accounts
+// below, identified by their Firebase user ID (UID). Find a UID in Firebase
+// console > Authentication > Users > "User UID" column.
 //
-// SPENCER: replace the two example emails below with the exact emails of the
-// two accounts you created in Firebase console > Authentication > Users.
-// Use all lowercase. Then deploy with:  firebase deploy --only firestore:rules
+// To add or swap an account, edit this list and run:
+//   firebase deploy --only firestore:rules
 //
 // Anyone else (even if they somehow get an account) sees nothing.
 
@@ -13,9 +14,9 @@ service cloud.firestore {
 
     function isHousehold() {
       return request.auth != null
-        && request.auth.token.email in [
-          'spencer@example.com',   // <-- your login email
-          'wife@example.com'       // <-- your wife's login email
+        && request.auth.uid in [
+          'kRjtQ48hXJhQEQRONKuyEMu5bu83',
+          '23NGt5pf0cQkJs2XqzfpT5O1Ytq1'
         ];
     }
 

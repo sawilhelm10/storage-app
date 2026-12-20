@@ -4,7 +4,8 @@ A phone-friendly web app for knowing what's in every storage box and where each 
 Built for one household: two logins, one shared inventory.
 
 - **Boxes** get a short code (B001, B002…) and a place (Garage, Attic, Storage unit…).
-- **Items** go in boxes. Type an item and press Enter; the keyboard stays up for the next one.
+- **Items** go in boxes, with an optional quantity, *Fragile* flag and notes. Type an item and press Enter; the keyboard stays up for the next one.
+- **Boxes inside boxes**: move a box into another box (like a knick-knack box inside a bin), and mark a box **Full**.
 - **Search** finds any item or box and tells you the box code and the place.
 - **Move** an item (or several at once) to another box, or a box to another place.
 - **Labels**: print QR labels. Scanning one with a phone camera opens that box.
@@ -19,13 +20,13 @@ Built for one household: two logins, one shared inventory.
 | Firebase Hosting | Serves the app at `https://storage-app-a6fa9.web.app` | Free, HTTPS by default (required for installing a PWA). |
 | Firebase Authentication (Email/Password) | The two logins | You create both accounts by hand; there's no public sign-up page. |
 | Cloud Firestore | The database | Syncs live between both phones and keeps an offline copy on each. |
-| `firestore.rules` | Who may read/write | The real lock on your data. Only the two listed emails get in. |
+| `firestore.rules` | Who may read/write | The real lock on your data. Only the two listed accounts get in. |
 | `public/sw.js` (service worker) | Saves the app's files on the phone | Lets the app open in a basement with no signal. |
 
 Files you'll touch most:
 
 - `public/js/firebase-config.js` – your Firebase project settings (already filled in).
-- `firestore.rules` – the two allowed emails (**you must edit this**, see step 4).
+- `firestore.rules` – the two allowed accounts (already filled in with your UIDs).
 - `public/sw.js` – bump `VERSION` whenever you change the app so phones pick up the new copy.
 
 ## One-time setup (Windows)
@@ -66,16 +67,9 @@ Open the [Firebase console](https://console.firebase.google.com/) and pick **sto
 
 Easiest way: install [GitHub Desktop](https://desktop.github.com/), sign in, then **File > Clone repository > sawilhelm10/storage-app**. Note the folder it clones into (usually `Documents\GitHub\storage-app`).
 
-### 4. Put your two emails in the rules
+### 4. The two allowed accounts (already done)
 
-Open `firestore.rules` in Notepad (or VS Code) and replace the two example emails with the exact emails of the two accounts from step 1, all lowercase:
-
-```
-request.auth.token.email in [
-  'you@gmail.com',
-  'her@gmail.com'
-];
-```
+`firestore.rules` already lists the user IDs (UIDs) of your two accounts. If you ever add or replace an account, copy its **User UID** from **Authentication > Users** into that list and run `firebase deploy --only firestore:rules`.
 
 ### 5. Deploy
 
@@ -112,11 +106,11 @@ Three Firestore collections, all shared by the household:
 | Collection | Fields |
 |---|---|
 | `locations` | `name` |
-| `boxes` | `code` (e.g. `B007`), `num` (7), `label`, `locationId`, `notes` |
-| `items` | `name`, `qty`, `notes`, `boxId` |
+| `boxes` | `code` (e.g. `B007`), `num` (7), `label`, `locationId` or `parentBoxId` (a box inside another box), `full`, `notes` |
+| `items` | `name`, `qty`, `fragile`, `notes`, `boxId` |
 
 Every record also gets `createdAt`, `updatedAt` and `updatedBy` (the email of whoever last changed it).
-This maps directly onto a spreadsheet with columns like *Box, Item, Qty, Location, Notes*, which is how an import from Google Sheets would work.
+This matches the Google Sheets layout (bin name, location, then *Contents / Fragile / Notes* rows), which is how an import would work.
 
 ## Testing locally (optional)
 
@@ -126,4 +120,4 @@ You don't need this to use the app. It runs the app against fake, local Firebase
 firebase emulators:start
 ```
 
-Then open <http://localhost:4000> (the emulator dashboard), add test users under **Authentication** using the two emails in `firestore.rules`, and open the app at <http://localhost:5000/?emulator>.
+Then open <http://localhost:4000> (the emulator dashboard), add test users under **Authentication** (temporarily put their UIDs in `firestore.rules`), and open the app at <http://localhost:5000/?emulator>.
