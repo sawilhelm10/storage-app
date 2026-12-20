@@ -7,6 +7,7 @@
 //   #/place/<id>    one place: its boxes, plus items stored there with no box
 //   #/locations     the places boxes live (garage, attic, storage unit...)
 //   #/labels        printable QR labels; #/labels/<id> preselects one box
+//   #/import        one-time import of an inventory file
 //
 // Each screen has mount() to draw it once and update() to redraw only the
 // lists when data changes, so a sync never steals the text box you're typing in.
@@ -533,7 +534,8 @@ screens.locations = {
       <h1>Places</h1>
       <p class="muted">Where things live: garage, attic, storage unit, closet shelf… Tap a place to see its boxes and anything stored there without a box.</p>
       <div class="toolbar"><button id="newLoc" class="primary">+ New place</button></div>
-      <div id="locList"></div>`;
+      <div id="locList"></div>
+      <p class="muted center"><a href="#/import">Import inventory from a file</a></p>`;
     $("#newLoc").addEventListener("click", newLocationDialog);
     this.update();
   },
@@ -572,6 +574,57 @@ async function editPlaceDialog(loc) {
   }
   if (action === "ok" && data.name.trim()) db.renameLocation(loc.id, data.name);
 }
+
+screens.import = {
+  mount() {
+    view.innerHTML = `
+      <a href="#/locations" class="back">‹ Places</a>
+      <h1>Import inventory</h1>
+      <p class="muted">Load an inventory file (from your old spreadsheets) into the app. You only need this once.
+      Running it again is safe: anything already imported is skipped, so nothing is duplicated.</p>
+      <label>Inventory file <input type="file" id="impFile" accept=".json,application/json"></label>
+      <div id="impPreview"></div>
+      <div class="toolbar"><button id="impGo" class="primary" disabled>Import</button></div>
+      <p id="impStatus" role="status"></p>`;
+    $("#impFile").addEventListener("change", async (e) => {
+      const file = e.target.files[0];
+      this.data = null;
+      $("#impGo").disabled = true;
+      $("#impStatus").textContent = "";
+      if (!file) return;
+      try {
+        this.data = JSON.parse(await file.text());
+        if (this.data.format !== "box-tracker-import") throw new Error();
+        const d = this.data;
+        $("#impPreview").innerHTML = `<p>This file has <strong>${plural(d.locations?.length || 0, "place")}</strong>,
+          <strong>${plural(d.boxes?.length || 0, "box", "boxes")}</strong> and
+          <strong>${plural(d.items?.length || 0, "item")}</strong>.</p>`;
+        $("#impGo").disabled = false;
+      } catch {
+        $("#impPreview").innerHTML = `<p class="error">That doesn't look like a Box Tracker import file.</p>`;
+      }
+    });
+    $("#impGo").addEventListener("click", async () => {
+      if (!navigator.onLine) return toast("Importing needs an internet connection.");
+      const btn = $("#impGo");
+      btn.disabled = true;
+      $("#impStatus").textContent = "Importing…";
+      try {
+        const r = await db.importData(this.data, (done, total) => {
+          $("#impStatus").textContent = `Importing… ${done} of ${total}`;
+        });
+        $("#impStatus").innerHTML = `<strong>Done.</strong> Added ${r.created}, skipped ${r.skipped} already there.
+          ${r.renumbered.length ? `<br>Some codes were taken, so: ${esc(r.renumbered.join(", "))}.` : ""}
+          <br><a href="#/">See your boxes</a>`;
+      } catch (err) {
+        console.error(err);
+        $("#impStatus").innerHTML = `<span class="error">Import failed: ${esc(err.message)}. Nothing is lost; you can try again.</span>`;
+        btn.disabled = false;
+      }
+    });
+  },
+  update() {},
+};
 
 screens.labels = {
   mount(preselect) {
@@ -726,12 +779,13 @@ function route() {
     : name === "place" && arg ? screens.place
     : name === "locations" || name === "place" ? screens.locations
     : name === "labels" ? screens.labels
+    : name === "import" ? screens.import
     : screens.home;
   current?.unmount?.();
   current = screen;
   screen.mount(arg ? decodeURIComponent(arg) : undefined);
   document.querySelectorAll("[data-nav]").forEach((a) =>
-    a.classList.toggle("active", a.dataset.nav === ({ "": "home", box: "home", place: "locations" }[name] ?? name)));
+    a.classList.toggle("active", a.dataset.nav === ({ "": "home", box: "home", place: "locations", import: "locations" }[name] ?? name)));
   window.scrollTo(0, 0);
 }
 

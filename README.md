@@ -101,6 +101,16 @@ Tip for QR labels on iPhone: the Camera app opens scanned links in Safari, not t
 
 Only changed the rules? `firebase deploy --only firestore:rules` is faster.
 
+## Importing your old spreadsheets (one time)
+
+1. Deploy the app (`firebase deploy`).
+2. On a computer, open the app, sign in, go to **Places > Import inventory from a file**.
+3. Choose the import file (`inventory-import.json`, kept outside this repo because it lists personal documents) and tap **Import**.
+
+Running it a second time is safe: everything already imported is skipped. If a box code from the file (e.g. B001) is already used by a box you made yourself, the imported box gets the next free code and the app tells you which.
+
+The file format: `locations`, `boxes` (with `code`, `label`, `location` or `parent`, `full`, `notes`) and `items` (with `name`, `notes`, `fragile`, and `box` or `location`), each with a unique `key`.
+
 ## How the data is stored
 
 Three Firestore collections, all shared by the household:
