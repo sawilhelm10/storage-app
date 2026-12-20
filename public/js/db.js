@@ -207,3 +207,76 @@ export function moveItems(ids, spot) {
 export function deleteItem(id) {
   fire(deleteDoc(doc(db, "items", id)));
 }
+
+// ---------------- one-time import ----------------
+
+/**
+ * Load an inventory file (see README "Importing") into Firestore.
+ *
+ * Safe to run twice: every imported record gets a fixed ID ("imp-<key>"), and
+ * records that already exist are skipped, so nothing is duplicated and edits
+ * you made in the app after the first import are not overwritten.
+ *
+ * Unlike normal edits this one waits for the server, so it needs a connection.
+ */
+export async function importData(data, onProgress = () => {}) {
+  if (data?.format !== "box-tracker-import") throw new Error("This isn't a Box Tracker import file.");
+  const id = (key) => "imp-" + String(key).replace(/[^A-Za-z0-9_-]/g, "-");
+  const result = { created: 0, skipped: 0, renumbered: [] };
+
+  // Places: reuse one you already made with the same name.
+  const locIds = new Map();
+  const ops = [];
+  for (const l of data.locations || []) {
+    const existing = [...store.locations.values()].find(
+      (x) => x.name.trim().toLowerCase() === l.name.trim().toLowerCase());
+    if (existing) { locIds.set(l.key, existing.id); result.skipped++; continue; }
+    locIds.set(l.key, id(l.key));
+    ops.push(["locations", id(l.key), { name: l.name.trim() }]);
+  }
+
+  // Boxes: keep the file's code (B001…) unless a different box already has it;
+  // only a clashing box gets a new number, after every code in use or in the file.
+  const usedCodes = new Map([...store.boxes.values()].map((b) => [b.code, b.id]));
+  const codeNum = (c) => parseInt(String(c || "").replace(/\D/g, ""), 10) || 0;
+  let next = Math.max(nextBoxNumber(), ...(data.boxes || []).map((b) => codeNum(b.code) + 1));
+  for (const b of data.boxes || []) {
+    const docId = id(b.key);
+    if (store.boxes.has(docId)) { result.skipped++; continue; }
+    let code = b.code;
+    let num = codeNum(code);
+    if (!code || (usedCodes.has(code) && usedCodes.get(code) !== docId)) {
+      num = next++;
+      code = formatCode(num);
+      result.renumbered.push(`${b.label} is ${code}`);
+    }
+    usedCodes.set(code, docId);
+    ops.push(["boxes", docId, {
+      num, code, label: b.label || "", notes: b.notes || "", full: !!b.full,
+      locationId: b.parent ? null : (locIds.get(b.location) || null),
+      parentBoxId: b.parent ? id(b.parent) : null,
+    }]);
+  }
+
+  for (const i of data.items || []) {
+    const docId = id(i.key);
+    if (store.items.has(docId)) { result.skipped++; continue; }
+    ops.push(["items", docId, {
+      name: i.name, qty: Number(i.qty) || 1, fragile: !!i.fragile, notes: i.notes || "",
+      boxId: i.box ? id(i.box) : null,
+      locationId: i.box ? null : (locIds.get(i.location) || null),
+    }]);
+  }
+
+  // Firestore allows up to 500 writes per batch.
+  for (let start = 0; start < ops.length; start += 400) {
+    const batch = writeBatch(db);
+    for (const [col, docId, fields] of ops.slice(start, start + 400)) {
+      batch.set(doc(db, col, docId), { ...fields, createdAt: serverTimestamp(), ...stamp() });
+    }
+    await batch.commit();
+    result.created += Math.min(400, ops.length - start);
+    onProgress(result.created, ops.length);
+  }
+  return result;
+}
