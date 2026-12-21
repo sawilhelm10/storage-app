@@ -101,10 +101,18 @@ Tip for QR labels on iPhone: the Camera app opens scanned links in Safari, not t
 
 Only changed the rules? `firebase deploy --only firestore:rules` is faster.
 
+## Backing up and restoring
+
+**Places > Download backup** saves the whole inventory as `storage-backup-<date>.json`. It needs a connection, because it reads the database rather than the phone's saved copy. The file is plain text that anyone can open and it lists everything you own, so keep it somewhere private and never commit it to this repo.
+
+To get something back, go to **Places > Restore or import from a file** and choose the backup. The app lists what's in the backup but no longer in the app, and you tick what to bring back. Things return to the box and place they were in when the backup was made, under the same ID, so printed QR labels keep working.
+
+A restore only brings back *deleted* records. It does not undo edits or moves to things that still exist. A backup is a snapshot, so anything added after it was made isn't in it.
+
 ## Importing your old spreadsheets (one time)
 
 1. Deploy the app (`firebase deploy`).
-2. On a computer, open the app, sign in, go to **Places > Import inventory from a file**.
+2. On a computer, open the app, sign in, go to **Places > Restore or import from a file**.
 3. Choose the import file (`inventory-import.json`, kept outside this repo because it lists personal documents) and tap **Import**.
 
 Running it a second time is safe: everything already imported is skipped. If a box code from the file (e.g. B001) is already used by a box you made yourself, the imported box gets the next free code and the app tells you which.
