@@ -57,6 +57,11 @@ const childBoxes = (id) => sortedBoxes().filter((b) => b.parentBoxId === id);
 const fullBadge = (b) => (b.full ? ` <span class="badge">Full</span>` : "");
 const fragileBadge = (i) => (i.fragile ? ` <span class="badge fragile">Fragile</span>` : "");
 
+const ownerBadge = (owner) => (owner ? ` <span class="badge owner">${esc(owner)}</span>` : "");
+const ownerOptions = (selected = "", none = "No owner set") =>
+  ["", ...db.OWNERS].map((o) =>
+    `<option value="${esc(o)}" ${o === (selected || "") ? "selected" : ""}>${esc(o || none)}</option>`).join("");
+
 const boxTitle = (b) => `${b.code}${b.label ? " · " + b.label : ""}`;
 
 // Where an item is: a "spot" is either "box:<id>" or "loc:<id>" (loose in a place).
@@ -108,8 +113,9 @@ db.setWriteErrorHandler((err) => {
 /**
  * Show a form in a popup. Resolves with { action, data } where action is
  * "ok", "delete" or "cancel", and data is the form's values.
+ * onOpen(form) can wire up fields that depend on each other.
  */
-function formDialog({ title, body, submit = "Save", danger = null }) {
+function formDialog({ title, body, submit = "Save", danger = null, onOpen = null }) {
   const dlg = $("#dlg");
   dlg.innerHTML = `
     <form method="dialog" class="dialog-form">
@@ -128,6 +134,7 @@ function formDialog({ title, body, submit = "Save", danger = null }) {
       const data = Object.fromEntries(new FormData(dlg.querySelector("form")));
       resolve({ action: dlg.returnValue || "cancel", data });
     }, { once: true });
+    onOpen?.(dlg.querySelector("form"));
     dlg.showModal();
     dlg.querySelector("input:not([type=hidden]), select, textarea")?.focus();
   });
@@ -150,10 +157,12 @@ async function newBoxDialog(presetLocationId = "") {
         <input name="label" placeholder="e.g. Christmas decorations" maxlength="80"></label>
       <label>Where it lives
         <select name="locationId">${locationOptions(presetLocationId)}</select></label>
+      <label>Owner of everything in it
+        <select name="owner">${ownerOptions()}</select></label>
       <p class="hint">Write <strong>${code}</strong> on the box, or print a QR label later.</p>`,
   });
   if (action !== "ok") return;
-  const id = db.addBox({ label: data.label, locationId: data.locationId });
+  const id = db.addBox({ label: data.label, locationId: data.locationId, owner: data.owner });
   location.hash = `#/box/${id}`;
 }
 
@@ -178,7 +187,24 @@ async function itemDialog(item) {
       <label>How many <input name="qty" type="number" min="1" inputmode="numeric" value="${esc(item.qty || 1)}"></label>
       <label class="check"><input type="checkbox" name="fragile" ${item.fragile ? "checked" : ""}> Fragile</label>
       <label>Notes <textarea name="notes" rows="2" maxlength="500" placeholder="e.g. wrapped in the blue towel">${esc(item.notes)}</textarea></label>
-      <label>Where <select name="spot">${spotOptions(itemSpot(item))}</select></label>`,
+      <label>Where <select name="spot">${spotOptions(itemSpot(item))}</select></label>
+      <label>Owner <select name="owner">${ownerOptions(item.owner || db.itemOwner(item))}</select></label>
+      <p class="hint" data-owner-hint></p>`,
+    onOpen(form) {
+      // An owned box decides the owner of what's in it, so the choice is locked
+      // while "Where" points at one, and comes back when it points elsewhere.
+      const { spot, owner } = form.elements;
+      let choice = owner.value;
+      const refresh = () => {
+        const by = db.owningBox(db.spotFields(spot.value).boxId);
+        owner.disabled = !!by;
+        owner.value = by ? by.owner : choice;
+        $("[data-owner-hint]", form).textContent = by ? `Set by ${boxTitle(by)}, which covers everything in it.` : "";
+      };
+      owner.addEventListener("change", () => { choice = owner.value; });
+      spot.addEventListener("change", refresh);
+      refresh();
+    },
   });
   if (action === "delete") {
     db.deleteItem(item.id);
@@ -187,6 +213,8 @@ async function itemDialog(item) {
     db.updateItem(item.id, {
       name: data.name.trim(), qty: Number(data.qty) || 1, fragile: data.fragile === "on",
       notes: data.notes.trim(), ...db.spotFields(data.spot),
+      // Missing when locked by an owned box: leave the item's own owner as it was.
+      ...("owner" in data ? { owner: data.owner || null } : {}),
     });
     if (data.spot !== itemSpot(item)) toast(`Moved to ${spotName(data.spot)}`);
   }
@@ -194,8 +222,11 @@ async function itemDialog(item) {
 
 // ---------------- screens ----------------
 
-// Remembered across screens so "back" from a box keeps your search.
+// Remembered across screens so "back" from a box keeps your search and filter.
 let searchText = "";
+let ownerFilter = ""; // "" = everyone, one of db.OWNERS, or NO_OWNER
+const NO_OWNER = "none";
+const ownerMatches = (owner) => !ownerFilter || (owner || NO_OWNER) === ownerFilter;
 
 const screens = {};
 
@@ -206,11 +237,22 @@ screens.home = {
         <input id="q" type="search" placeholder="Find an item or box…" autocomplete="off"
           enterkeyhint="search" value="${esc(searchText)}" aria-label="Search">
       </div>
+      <div class="chips" id="ownerFilter" role="group" aria-label="Filter by owner">
+        ${[["", "Everyone"], ...db.OWNERS.map((o) => [o, o]), [NO_OWNER, "No owner"]].map(([value, text]) =>
+          `<button type="button" class="chip" data-owner="${esc(value)}" aria-pressed="${value === ownerFilter}">${esc(text)}</button>`).join("")}
+      </div>
       <div class="toolbar">
         <button id="newBox" class="primary">+ New box</button>
       </div>
       <div id="results"></div>`;
     $("#q").addEventListener("input", (e) => { searchText = e.target.value; this.update(); });
+    $("#ownerFilter").addEventListener("click", (e) => {
+      const chip = e.target.closest("[data-owner]");
+      if (!chip) return;
+      ownerFilter = chip.dataset.owner;
+      document.querySelectorAll("#ownerFilter .chip").forEach((c) => c.setAttribute("aria-pressed", c === chip));
+      this.update();
+    });
     $("#newBox").addEventListener("click", () => newBoxDialog());
     this.update();
   },
@@ -222,7 +264,7 @@ screens.home = {
       return;
     }
     const q = searchText.trim().toLowerCase();
-    out.innerHTML = q ? renderSearch(q) : renderBoxList();
+    out.innerHTML = q || ownerFilter ? renderSearch(q) : renderBoxList();
   },
 };
 
@@ -260,7 +302,7 @@ function renderBoxList() {
         ${(groups.get(key) || []).map((b) => `
           <li><a class="row" href="#/box/${esc(b.id)}">
             <span class="code">${esc(b.code)}</span>
-            <span class="grow">${esc(b.label || "Untitled box")}${fullBadge(b)}${b.parentBoxId ? `<span class="where">${esc(whereBox(b))}</span>` : ""}</span>
+            <span class="grow">${esc(b.label || "Untitled box")}${fullBadge(b)}${ownerBadge(db.boxOwner(b))}${b.parentBoxId ? `<span class="where">${esc(whereBox(b))}</span>` : ""}</span>
             <span class="muted">${plural(counts.get(b.id) || 0, "item")}</span>
           </a></li>`).join("")}
       </ul>
@@ -269,19 +311,24 @@ function renderBoxList() {
 
 function renderSearch(q) {
   // Every word you type must appear somewhere (item name, notes, box code or
-  // box label), so "red lights" finds "Lights, red (outdoor)".
+  // box label), so "red lights" finds "Lights, red (outdoor)". With only an
+  // owner picked and nothing typed, this lists everything that owner has.
   const words = q.split(/\s+/).filter(Boolean);
   const matches = (text) => words.every((w) => text.includes(w));
 
-  const boxHits = sortedBoxes().filter((b) =>
+  const boxHits = sortedBoxes().filter((b) => ownerMatches(db.boxOwner(b)) &&
     matches(`${b.code} ${b.label} ${b.notes}`.toLowerCase()));
   const itemHits = [...store.items.values()].filter((i) => {
+    if (!ownerMatches(db.itemOwner(i))) return false;
     const b = store.boxes.get(i.boxId);
     return matches(`${i.name} ${i.notes} ${b?.code ?? ""} ${b?.label ?? ""} ${i.boxId ? "" : locationName(i.locationId)}`.toLowerCase());
   }).sort(byName);
 
   if (!boxHits.length && !itemHits.length) {
-    return `<div class="empty"><p>Nothing matches “${esc(q)}”.</p></div>`;
+    return `<div class="empty"><p>${[
+      q ? `Nothing matches “${esc(q)}”` : "Nothing here",
+      ownerFilter === NO_OWNER ? " without an owner" : ownerFilter ? ` with the owner set to ${esc(ownerFilter)}` : "",
+    ].join("")}.</p></div>`;
   }
   let html = "";
   if (itemHits.length) {
@@ -289,19 +336,19 @@ function renderSearch(q) {
       ${itemHits.slice(0, 200).map((i) => {
         const b = store.boxes.get(i.boxId);
         return `<li><a class="row" href="${esc(itemLink(i))}">
-          <span class="grow"><strong>${esc(i.name)}</strong>${i.qty > 1 ? ` <span class="muted">×${esc(i.qty)}</span>` : ""}${fragileBadge(i)}
+          <span class="grow"><strong>${esc(i.name)}</strong>${i.qty > 1 ? ` <span class="muted">×${esc(i.qty)}</span>` : ""}${fragileBadge(i)}${ownerBadge(db.itemOwner(i))}
             <span class="where place">${esc(itemWhere(i))}</span>
           </span>
           ${i.boxId ? `<span class="code">${esc(b?.code ?? "?")}</span>` : `<span class="code loose">📍</span>`}
         </a></li>`;
       }).join("")}
-    </ul></section>`;
+    </ul>${itemHits.length > 200 ? `<p class="hint">Showing the first 200. Type more to narrow it down.</p>` : ""}</section>`;
   }
   if (boxHits.length) {
     html += `<section class="group"><h2>Boxes <span class="muted">(${boxHits.length})</span></h2><ul class="list">
       ${boxHits.map((b) => `<li><a class="row" href="#/box/${esc(b.id)}">
         <span class="code">${esc(b.code)}</span>
-        <span class="grow">${esc(b.label || "Untitled box")}${fullBadge(b)}${placeIdOf(b) || b.parentBoxId ? `<span class="where place">${esc(whereBox(b))}</span>` : ""}</span>
+        <span class="grow">${esc(b.label || "Untitled box")}${fullBadge(b)}${ownerBadge(db.boxOwner(b))}${placeIdOf(b) || b.parentBoxId ? `<span class="where place">${esc(whereBox(b))}</span>` : ""}</span>
       </a></li>`).join("")}
     </ul></section>`;
   }
@@ -326,6 +373,7 @@ function containerScreen(kind) {
           <input name="name" placeholder="${kind === "box" ? "Add an item…" : "Add an item stored here without a box…"}" required maxlength="200" enterkeyhint="done" aria-label="Item name">
           <input name="qty" type="number" min="1" value="1" inputmode="numeric" aria-label="How many" class="qty">
           <label class="fragile-toggle"><input type="checkbox" name="fragile"> Fragile</label>
+          <select name="owner" class="owner-pick" aria-label="Owner">${ownerOptions("", "No owner")}</select>
           <button class="primary">Add</button>
         </form>
         <div id="boxItems"></div>`;
@@ -333,8 +381,10 @@ function containerScreen(kind) {
         e.preventDefault();
         const f = e.target;
         if (!f.name.value.trim()) return;
-        db.addItem({ name: f.name.value, qty: f.qty.value, fragile: f.fragile.checked, ...db.spotFields(this.spot) });
-        // Keep the keyboard up so you can type the next thing you pack.
+        db.addItem({ name: f.name.value, qty: f.qty.value, fragile: f.fragile.checked,
+          owner: this.ownedBy() ? null : f.owner.value, ...db.spotFields(this.spot) });
+        // Keep the keyboard up so you can type the next thing you pack. The owner
+        // stays picked too, since a run of items often belongs to one person.
         f.name.value = "";
         f.qty.value = 1;
         f.fragile.checked = false;
@@ -349,6 +399,10 @@ function containerScreen(kind) {
     thing() {
       return kind === "box" ? store.boxes.get(this.id) : store.locations.get(this.id);
     },
+    /** The box that decides the owner of everything on this screen, if any. */
+    ownedBy() {
+      return kind === "box" ? db.owningBox(this.id) : null;
+    },
     update() {
       const thing = this.thing();
       if (!thing) {
@@ -360,6 +414,8 @@ function containerScreen(kind) {
         return;
       }
       $("#addItem").hidden = false;
+      const ownedBy = this.ownedBy();
+      $("#addItem .owner-pick").hidden = !!ownedBy;
       const items = kind === "box" ? itemsIn(this.id) : looseItemsAt(this.id);
       // Drop selections for items that were moved or deleted meanwhile.
       for (const sid of this.selected) if (!items.some((i) => i.id === sid)) this.selected.delete(sid);
@@ -372,7 +428,7 @@ function containerScreen(kind) {
       const kidsHtml = kids.length ? `
         <h2>${kind === "box" ? "Boxes inside this one" : `${plural(kids.length, "box", "boxes")} here`}</h2>
         <ul class="list nested">${kids.map((b) => `<li><a class="row" href="#/box/${esc(b.id)}">
-          <span class="code">${esc(b.code)}</span><span class="grow">${esc(b.label || "Untitled box")}${fullBadge(b)}</span>
+          <span class="code">${esc(b.code)}</span><span class="grow">${esc(b.label || "Untitled box")}${fullBadge(b)}${ownerBadge(db.boxOwner(b))}</span>
           <span class="muted">${plural(itemsIn(b.id).length, "item")}</span></a></li>`).join("")}</ul>` : "";
       const itemsLabel = kind === "box" ? "item" : "item not in a box";
       if (!items.length) {
@@ -386,14 +442,15 @@ function containerScreen(kind) {
           <h2>${plural(items.length, itemsLabel, kind === "box" ? "items" : "items not in a box")}</h2>
           ${this.selecting
             ? `<span><button data-act="moveSelected" class="primary" ${this.selected.size ? "" : "disabled"}>Move ${this.selected.size || ""} to…</button>
+               ${ownedBy ? "" : `<button data-act="ownSelected" class="secondary" ${this.selected.size ? "" : "disabled"}>Set owner…</button>`}
                <button data-act="cancelSelect" class="secondary">Done</button></span>`
-            : `<button data-act="startSelect" class="link">Move several…</button>`}
+            : `<button data-act="startSelect" class="link">Select several…</button>`}
         </div>
         <ul class="list">
           ${items.map((i) => `
             <li><div class="row ${this.selecting ? "" : "tappable"}" data-item="${esc(i.id)}">
               ${this.selecting ? `<input type="checkbox" data-check="${esc(i.id)}" ${this.selected.has(i.id) ? "checked" : ""} aria-label="Select ${esc(i.name)}">` : ""}
-              <span class="grow">${esc(i.name)}${fragileBadge(i)}${i.notes ? `<span class="where">${esc(i.notes)}</span>` : ""}</span>
+              <span class="grow">${esc(i.name)}${fragileBadge(i)}${ownedBy ? "" : ownerBadge(i.owner)}${i.notes ? `<span class="where">${esc(i.notes)}</span>` : ""}</span>
               ${i.qty > 1 ? `<span class="muted">×${esc(i.qty)}</span>` : ""}
             </div></li>`).join("")}
         </ul>`;
@@ -418,10 +475,24 @@ function containerScreen(kind) {
       if (act === "startSelect") { this.selecting = true; this.selected.clear(); this.update(); }
       if (act === "cancelSelect") { this.selecting = false; this.selected.clear(); this.update(); }
       if (act === "moveSelected") await this.moveSelected();
+      if (act === "ownSelected") await this.ownSelected();
       if (act === "moveBox") await moveBoxDialog(thing);
       if (act === "editBox") await editBoxDialog(thing);
       if (act === "editPlace") await editPlaceDialog(thing);
       if (act === "newBoxHere") await newBoxDialog(this.id);
+    },
+    async ownSelected() {
+      const n = this.selected.size;
+      const { action, data } = await formDialog({
+        title: `Set owner of ${plural(n, "item")}`,
+        body: `<label>Owner <select name="owner">${ownerOptions()}</select></label>`,
+      });
+      if (action !== "ok") return;
+      db.setItemsOwner([...this.selected], data.owner);
+      toast(data.owner ? `${plural(n, "item")} set to ${data.owner}` : `Owner cleared on ${plural(n, "item")}`);
+      this.selecting = false;
+      this.selected.clear();
+      this.update();
     },
     async moveSelected() {
       const n = this.selected.size;
@@ -441,6 +512,7 @@ function containerScreen(kind) {
 }
 
 function boxHeader(box) {
+  const by = db.owningBox(box.id);
   return `
     <a href="#/" class="back">‹ All boxes</a>
     <div class="box-head">
@@ -452,6 +524,7 @@ function boxHeader(box) {
           : box.locationId && store.locations.has(box.locationId)
             ? `<a href="#/place/${esc(box.locationId)}">${esc(locationName(box.locationId))}</a>`
             : "No place set"}</div>
+        ${by ? `<div class="muted">Everything in here: <strong>${esc(by.owner)}</strong>${by.id === box.id ? "" : ` (set by ${esc(boxTitle(by))})`}</div>` : ""}
         ${box.notes ? `<p class="muted">${esc(box.notes)}</p>` : ""}
       </div>
     </div>
@@ -507,6 +580,7 @@ async function moveBoxDialog(box) {
 
 async function editBoxDialog(box) {
   const empty = itemsIn(box.id).length === 0 && childBoxes(box.id).length === 0;
+  const outer = box.parentBoxId ? db.owningBox(box.parentBoxId) : null; // an outer box's owner wins
   const { action, data } = await formDialog({
     title: `Edit ${box.code}`,
     danger: empty ? "Delete box" : null,
@@ -514,6 +588,9 @@ async function editBoxDialog(box) {
       <label>Box code <input name="code" required maxlength="12" value="${esc(box.code)}"></label>
       <label>What's in it <input name="label" maxlength="80" value="${esc(box.label)}"></label>
       <label class="check"><input type="checkbox" name="full" ${box.full ? "checked" : ""}> This box is full</label>
+      <label>Owner <select name="owner" ${outer ? "disabled" : ""}>${ownerOptions(outer?.owner || box.owner)}</select></label>
+      <p class="hint">${outer ? `Set by ${esc(boxTitle(outer))}, which covers everything in it.`
+        : "Covers everything in this box, even items marked with a different owner."}</p>
       <label>Notes <textarea name="notes" rows="2" maxlength="500" placeholder="e.g. inventory list taped on top">${esc(box.notes)}</textarea></label>
       ${empty ? "" : `<p class="hint">To delete this box, move or delete what's inside it first.</p>`}`,
   });
@@ -524,6 +601,7 @@ async function editBoxDialog(box) {
   } else if (action === "ok") {
     db.updateBox(box.id, {
       code: data.code.trim().toUpperCase(), label: data.label.trim(), notes: data.notes.trim(), full: data.full === "on",
+      ...("owner" in data ? { owner: data.owner || null } : {}),
     });
   }
 }

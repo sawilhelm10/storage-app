@@ -8,6 +8,7 @@ Built for one household: two logins, one shared inventory.
 - **Things not in a box** (furniture, a ladder) can sit directly in a place. Open the place from **Places** to add them.
 - **Boxes with no place**: leave a box's place blank if you'd rather not record it (e.g. a fire box).
 - **Boxes inside boxes**: move a box into another box (like a knick-knack box inside a bin), and mark a box **Full**.
+- **Owners**: mark an item or a box as Spencer, Elizabeth or Shared, and tap a name under the search bar to see only that owner's things. A box's owner covers everything in it, including boxes inside it and anything added later. In a box with no owner, each item can have its own.
 - **Search** finds any item or box and tells you the box code and the place.
 - **Move** an item (or several at once) to another box, or a box to another place.
 - **Labels**: print QR labels. Scanning one with a phone camera opens that box.
@@ -126,8 +127,10 @@ Three Firestore collections, all shared by the household:
 | Collection | Fields |
 |---|---|
 | `locations` | `name` |
-| `boxes` | `code` (e.g. `B007`), `num` (7), `label`, `locationId` or `parentBoxId` (a box inside another box), `full`, `notes` |
-| `items` | `name`, `qty`, `fragile`, `notes`, and either `boxId` or `locationId` (stored loose in a place) |
+| `boxes` | `code` (e.g. `B007`), `num` (7), `label`, `locationId` or `parentBoxId` (a box inside another box), `full`, `owner`, `notes` |
+| `items` | `name`, `qty`, `fragile`, `owner`, `notes`, and either `boxId` or `locationId` (stored loose in a place) |
+
+`owner` is `Spencer`, `Elizabeth`, `Shared`, or empty. An item in an owned box doesn't store the box's owner; the app works it out from the box, so changing the box changes everything in it. The names are listed in both `public/js/db.js` and `firestore.rules`.
 
 Every record also gets `createdAt`, `updatedAt` and `updatedBy` (the email of whoever last changed it).
 This matches the Google Sheets layout (bin name, location, then *Contents / Fragile / Notes* rows), which is how an import would work.
