@@ -27,10 +27,12 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
 
 const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 const byName = (a, b) => (a.name || "").localeCompare(b.name || "", undefined, { sensitivity: "base" });
-const byNum = (a, b) => (a.num || 0) - (b.num || 0);
+// By the code shown on the box, not the stored num: num doesn't change when you
+// edit a code. "numeric" puts B2 before B10.
+const byCode = (a, b) => (a.code || "").localeCompare(b.code || "", undefined, { numeric: true, sensitivity: "base" });
 
 const sortedLocations = () => [...store.locations.values()].sort(byName);
-const sortedBoxes = () => [...store.boxes.values()].sort(byNum);
+const sortedBoxes = () => [...store.boxes.values()].sort(byCode);
 const itemsIn = (boxId) => [...store.items.values()].filter((i) => i.boxId === boxId).sort(byName);
 /** Items sitting loose in a place, not in any box (treadmill, dining table…). */
 const looseItemsAt = (locId) => [...store.items.values()].filter((i) => !i.boxId && i.locationId === locId).sort(byName);
