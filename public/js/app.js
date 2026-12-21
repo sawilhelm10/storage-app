@@ -7,7 +7,7 @@
 //   #/place/<id>    one place: its boxes, plus items stored there with no box
 //   #/locations     the places boxes live (garage, attic, storage unit...)
 //   #/labels        printable QR labels; #/labels/<id> preselects one box
-//   #/import        one-time import of an inventory file
+//   #/import        restore from a backup, or import an inventory file
 //
 // Each screen has mount() to draw it once and update() to redraw only the
 // lists when data changes, so a sync never steals the text box you're typing in.
@@ -535,8 +535,14 @@ screens.locations = {
       <p class="muted">Where things live: garage, attic, storage unit, closet shelf… Tap a place to see its boxes and anything stored there without a box.</p>
       <div class="toolbar"><button id="newLoc" class="primary">+ New place</button></div>
       <div id="locList"></div>
-      <p class="muted center"><a href="#/import">Import inventory from a file</a></p>`;
+      <h2 class="backup-head">Backup</h2>
+      <p class="muted">Save a copy of the whole inventory as a file. The file is readable by anyone who opens it, so keep it somewhere private.</p>
+      <div class="toolbar">
+        <button id="backup" class="secondary">Download backup</button>
+        <a class="button link" href="#/import">Restore or import from a file</a>
+      </div>`;
     $("#newLoc").addEventListener("click", newLocationDialog);
+    $("#backup").addEventListener("click", downloadBackup);
     this.update();
   },
   update() {
@@ -560,6 +566,50 @@ screens.locations = {
   },
 };
 
+async function downloadBackup(e) {
+  if (!navigator.onLine) return toast("Backing up needs an internet connection.");
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  try {
+    const backup = await db.makeBackup();
+    const day = new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD, local time
+    const file = new File([JSON.stringify(backup, null, 1)], `storage-backup-${day}.json`, { type: "application/json" });
+    if (await saveFile(file)) {
+      toast(`Backup made: ${plural(backup.boxes.length, "box", "boxes")}, ${plural(backup.items.length, "item")}.`);
+    }
+  } catch (err) {
+    console.error(err);
+    toast("No backup made: " + (err.message || err));
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/** Hand a file to the user. Returns false if they backed out. */
+async function saveFile(file) {
+  // Home-screen apps on iPhone/iPad handle downloads poorly, so use the share
+  // sheet there ("Save to Files"). Everywhere else, a normal download.
+  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  if (isIOS && navigator.canShare?.({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file] });
+      return true;
+    } catch (err) {
+      if (err.name === "AbortError") return false;
+      console.warn("Share failed, downloading instead", err);
+    }
+  }
+  const url = URL.createObjectURL(file);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = file.name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  return true;
+}
+
 async function editPlaceDialog(loc) {
   const used = [...store.boxes.values()].some((b) => b.locationId === loc.id) || looseItemsAt(loc.id).length > 0;
   const { action, data } = await formDialog({
@@ -579,10 +629,10 @@ screens.import = {
   mount() {
     view.innerHTML = `
       <a href="#/locations" class="back">‹ Places</a>
-      <h1>Import inventory</h1>
-      <p class="muted">Load an inventory file (from your old spreadsheets) into the app. You only need this once.
-      Running it again is safe: anything already imported is skipped, so nothing is duplicated.</p>
-      <label>Inventory file <input type="file" id="impFile" accept=".json,application/json"></label>
+      <h1>Restore or import</h1>
+      <p class="muted">Choose a backup to bring back things that were deleted since it was made. You pick what comes back,
+      and everything still in the app stays as it is. This also reads the import file from your old spreadsheets.</p>
+      <label>Backup or import file <input type="file" id="impFile" accept=".json,application/json"></label>
       <div id="impPreview"></div>
       <div class="toolbar"><button id="impGo" class="primary" disabled>Import</button></div>
       <p id="impStatus" role="status"></p>`;
@@ -593,7 +643,10 @@ screens.import = {
       $("#impStatus").textContent = "";
       if (!file) return;
       try {
-        this.data = JSON.parse(await file.text());
+        const parsed = JSON.parse(await file.text());
+        if (db.isBackup(parsed)) return await this.previewBackup(parsed);
+        $("#impGo").textContent = "Import";
+        this.data = parsed;
         if (this.data.format !== "box-tracker-import") throw new Error();
         const d = this.data;
         $("#impPreview").innerHTML = `<p>This file has <strong>${plural(d.locations?.length || 0, "place")}</strong>,
@@ -601,11 +654,13 @@ screens.import = {
           <strong>${plural(d.items?.length || 0, "item")}</strong>.</p>`;
         $("#impGo").disabled = false;
       } catch {
-        $("#impPreview").innerHTML = `<p class="error">That doesn't look like a Box Tracker import file.</p>`;
+        this.data = null;
+        $("#impPreview").innerHTML = `<p class="error">That doesn't look like a Box Tracker backup or import file.</p>`;
       }
     });
     $("#impGo").addEventListener("click", async () => {
-      if (!navigator.onLine) return toast("Importing needs an internet connection.");
+      if (!navigator.onLine) return toast("This needs an internet connection.");
+      if (db.isBackup(this.data)) return this.restore();
       const btn = $("#impGo");
       btn.disabled = true;
       $("#impStatus").textContent = "Importing…";
@@ -622,6 +677,72 @@ screens.import = {
         btn.disabled = false;
       }
     });
+  },
+  /** List what's in the backup but gone from the app, with a tick box for each. */
+  async previewBackup(backup) {
+    const box = $("#impPreview");
+    $("#impGo").textContent = "Restore";
+    box.innerHTML = `<p>Comparing with what's in the app…</p>`;
+    let missing;
+    try {
+      missing = await db.findMissing(backup);
+    } catch (err) {
+      console.error(err);
+      box.innerHTML = `<p class="error">Couldn't check this backup: ${esc(err.message)}</p>`;
+      return;
+    }
+    if (!box.isConnected) return; // left the screen while it was checking
+    const total = missing.locations.length + missing.boxes.length + missing.items.length;
+    const made = new Date(backup.exportedAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+    if (!total) {
+      box.innerHTML = `<p>Backup from ${esc(made)}. Nothing is missing: everything in it is still in the app.</p>`;
+      return;
+    }
+    const boxesById = new Map(backup.boxes.map((b) => [b.id, b]));
+    const placesById = new Map(backup.locations.map((l) => [l.id, l]));
+    const wasIn = (r) => {
+      const b = boxesById.get(r.boxId || r.parentBoxId);
+      return b ? boxTitle(b) : placesById.get(r.locationId)?.name || "";
+    };
+    const group = (title, recs, name) => recs.length ? `<h2>${title}</h2><ul class="list checklist">${recs.map((r) => `
+      <li><label class="row"><input type="checkbox" data-restore="${esc(r.id)}" checked>
+        <span class="grow">${esc(name(r))}</span><span class="muted">${esc(wasIn(r))}</span></label></li>`).join("")}</ul>` : "";
+    box.innerHTML = `<p>Backup from ${esc(made)}. <strong>${total}</strong> in it ${total === 1 ? "is" : "are"} no longer in the app.
+        Untick anything you deleted on purpose.</p>
+      <div class="toolbar"><button type="button" class="secondary" data-tick="1">Tick all</button>
+        <button type="button" class="secondary" data-tick="">Untick all</button></div>
+      ${group("Places", missing.locations, (l) => l.name)}
+      ${group("Boxes", missing.boxes, boxTitle)}
+      ${group("Items", missing.items, (i) => i.name)}
+      <p class="hint">If an item's box or place is gone too, it comes back with the item.</p>`;
+    const ticks = [...box.querySelectorAll("[data-restore]")];
+    const refresh = () => { $("#impGo").disabled = !ticks.some((t) => t.checked); };
+    ticks.forEach((t) => t.addEventListener("change", refresh));
+    box.querySelectorAll("[data-tick]").forEach((b) => b.addEventListener("click", () => {
+      ticks.forEach((t) => { t.checked = !!b.dataset.tick; });
+      refresh();
+    }));
+    this.data = backup;
+    refresh();
+  },
+  async restore() {
+    const btn = $("#impGo");
+    const ids = new Set([...document.querySelectorAll("[data-restore]:checked")].map((t) => t.dataset.restore));
+    btn.disabled = true;
+    $("#impStatus").textContent = "Restoring…";
+    try {
+      const r = await db.restoreBackup(this.data, ids);
+      if (!btn.isConnected) return toast(`Restored ${r.restored}.`);
+      $("#impPreview").innerHTML = "";
+      $("#impStatus").innerHTML = `<strong>Done.</strong> Restored ${r.restored}.
+        ${r.renumbered.length ? `<br>Some codes had been reused, so: ${esc(r.renumbered.join("; "))}.` : ""}
+        <br><a href="#/">See your boxes</a>`;
+    } catch (err) {
+      console.error(err);
+      if (!btn.isConnected) return toast("Restore failed: " + err.message);
+      $("#impStatus").innerHTML = `<span class="error">Restore failed: ${esc(err.message)}. You can try again.</span>`;
+      btn.disabled = false;
+    }
   },
   update() {},
 };

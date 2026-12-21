@@ -29,7 +29,7 @@ import {
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, updateDoc, deleteDoc, writeBatch,
-  serverTimestamp, connectFirestoreEmulator,
+  serverTimestamp, connectFirestoreEmulator, getDocsFromServer,
 } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
 
@@ -279,4 +279,100 @@ export async function importData(data, onProgress = () => {}) {
     onProgress(result.created, ops.length);
   }
   return result;
+}
+
+// ---------------- backup and restore ----------------
+
+const BACKUP_FORMAT = "box-tracker-backup";
+// Places first, then boxes, then items, so containers are restored before contents.
+const COLLECTIONS = ["locations", "boxes", "items"];
+const TIME_FIELDS = ["createdAt", "updatedAt"];
+
+/**
+ * Read all three collections from the server, not the phone's saved copy. The
+ * saved copy can be out of date or half-loaded, which would make a backup with
+ * holes, or make a restore think a record is gone when it isn't.
+ */
+async function readServer() {
+  const snaps = await Promise.all(COLLECTIONS.map((name) => getDocsFromServer(collection(db, name))));
+  return Object.fromEntries(COLLECTIONS.map((name, n) =>
+    [name, new Map(snaps[n].docs.map((d) => [d.id, d.data()]))]));
+}
+
+/** The whole inventory as a plain object, ready to save as a JSON file. */
+export async function makeBackup() {
+  const all = await readServer();
+  const backup = { format: BACKUP_FORMAT, version: 1, exportedAt: new Date().toISOString() };
+  for (const name of COLLECTIONS) {
+    backup[name] = [...all[name]].map(([id, fields]) => {
+      const rec = { id, ...fields };
+      for (const f of TIME_FIELDS) if (rec[f]) rec[f] = rec[f].toDate().toISOString();
+      return rec;
+    });
+  }
+  return backup;
+}
+
+export const isBackup = (data) => data?.format === BACKUP_FORMAT;
+
+/** Records that are in the backup but no longer in the app: { locations, boxes, items }. */
+export async function findMissing(backup) {
+  if (!isBackup(backup) || backup.version !== 1) throw new Error("This isn't a backup file this app can read.");
+  for (const name of COLLECTIONS) {
+    if (!Array.isArray(backup[name]) || backup[name].some((r) => typeof r?.id !== "string" || !r.id || r.id.includes("/"))) {
+      throw new Error("This backup file is damaged.");
+    }
+  }
+  const now = await readServer();
+  return Object.fromEntries(COLLECTIONS.map((name) => [name, backup[name].filter((r) => !now[name].has(r.id))]));
+}
+
+/**
+ * Put back the chosen missing records (ids = a Set of their IDs) under their
+ * original IDs, so printed QR labels and "which box is it in" links still work.
+ * If something's box or place is missing too, that comes back with it.
+ * Records that still exist are never touched.
+ */
+export async function restoreBackup(backup, ids) {
+  const missing = await findMissing(backup); // check again: it may have changed since the list was shown
+  const boxes = new Map(missing.boxes.map((b) => [b.id, b]));
+  const wanted = new Set(ids);
+  const addContainers = (rec) => {
+    if (rec.locationId) wanted.add(rec.locationId);
+    for (const boxId of [rec.boxId, rec.parentBoxId]) {
+      if (!boxes.has(boxId) || wanted.has(boxId)) continue;
+      wanted.add(boxId);
+      addContainers(boxes.get(boxId));
+    }
+  };
+  for (const rec of [...missing.boxes, ...missing.items]) if (ids.has(rec.id)) addContainers(rec);
+
+  // A new box may have been given a deleted box's code; the restored one then gets the next free code.
+  const usedCodes = new Set([...store.boxes.values()].map((b) => b.code));
+  let next = Math.max(nextBoxNumber(), ...backup.boxes.map((b) => (b.num || 0) + 1));
+  const renumbered = [];
+  const ops = [];
+  for (const name of COLLECTIONS) {
+    for (const { id, ...fields } of missing[name]) {
+      if (!wanted.has(id)) continue;
+      if (name === "boxes") {
+        if (usedCodes.has(fields.code)) {
+          const old = fields.code;
+          fields.num = next++;
+          fields.code = formatCode(fields.num);
+          renumbered.push(`${fields.label || "the box"} was ${old}, now ${fields.code}`);
+        }
+        usedCodes.add(fields.code);
+      }
+      ops.push([name, id, {
+        ...fields, createdAt: fields.createdAt ? new Date(fields.createdAt) : serverTimestamp(), ...stamp(),
+      }]);
+    }
+  }
+  for (let start = 0; start < ops.length; start += 400) {
+    const batch = writeBatch(db);
+    for (const [col, id, fields] of ops.slice(start, start + 400)) batch.set(doc(db, col, id), fields);
+    await batch.commit();
+  }
+  return { restored: ops.length, renumbered };
 }
