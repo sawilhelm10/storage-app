@@ -6,7 +6,7 @@
 // When you change any app file, bump VERSION so phones pick up the new copy.
 // ---------------------------------------------------------------------------
 
-const VERSION = "v3";
+const VERSION = "v4";
 const CACHE = `box-tracker-${VERSION}`;
 const FB = "https://www.gstatic.com/firebasejs/13.5.1/";
 

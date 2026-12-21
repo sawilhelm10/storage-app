@@ -81,9 +81,15 @@ label > input, label > select, label > textarea { margin-top: .25rem; }
 
 .add-row { display: flex; flex-wrap: wrap; gap: .5rem; margin: .5rem 0 1rem; align-items: center; }
 .add-row input[name=name] { flex: 1 1 100%; }
-.add-row .primary { margin-left: auto; min-width: 6rem; }
+.add-row .primary { margin-left: auto; min-width: 4.5rem; }
 @media (min-width: 600px) { .add-row input[name=name] { flex-basis: 0; } }
-.add-row .qty { width: 4.5rem; flex: none; }
+.add-row .qty { width: 3.5rem; flex: none; }
+.add-row .owner-pick { width: auto; flex: 1 1 7.25rem; max-width: 10rem; }
+
+/* Owner filter */
+.chips { display: flex; flex-wrap: wrap; gap: .4rem; margin: .5rem 0; }
+.chip { background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 999px; padding: .4rem .8rem; font-size: .95rem; }
+.chip[aria-pressed=true] { background: var(--brand); color: var(--brand-ink); border-color: var(--brand); }
 
 /* Lists */
 .group { margin-bottom: 1.25rem; }
@@ -110,6 +116,7 @@ a.row:active, .tappable:active { background: #f0ede7; }
 .badge { display: inline-block; font-size: .72rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em;
   background: #e7e3dc; color: var(--muted); padding: .1rem .4rem; border-radius: 5px; vertical-align: middle; margin-left: .35rem; }
 .badge.fragile { background: #fde6e3; color: var(--danger); }
+.badge.owner { background: #dcebe9; color: var(--brand); text-transform: none; letter-spacing: 0; }
 .fragile-toggle { display: flex; align-items: center; gap: .3rem; margin: 0; font-size: .85rem; flex: none; }
 label.check { display: flex; align-items: center; gap: .5rem; }
 .list.nested { margin-bottom: 1rem; }

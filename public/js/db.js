@@ -3,13 +3,14 @@
 //
 // Data model (three Firestore collections, shared by the whole household):
 //   locations/{id}  { name }
-//   boxes/{id}      { code: "B007", num: 7, label, locationId, parentBoxId, full, notes }
-//   items/{id}      { name, qty, fragile, notes, boxId OR locationId }
+//   boxes/{id}      { code: "B007", num: 7, label, locationId, parentBoxId, full, owner, notes }
+//   items/{id}      { name, qty, fragile, owner, notes, boxId OR locationId }
 //
 // A box is either in a place (locationId) or inside another box (parentBoxId),
 // never both. Same for an item: it's in a box (boxId), or stored loose in a
 // place with no box (locationId), like a treadmill in the storage unit.
 // "full" is just a flag you set when a box can't take more.
+// "owner" is one of OWNERS, or null/missing for "no owner set" (see "ownership").
 //
 // Why load everything instead of querying? A household inventory is small
 // (hundreds to a few thousand items), so keeping it all in memory makes search
@@ -116,6 +117,40 @@ export function stopSync() {
   store.loaded = { locations: false, boxes: false, items: false };
 }
 
+// ---------------- ownership ----------------
+
+// The same names are listed in firestore.rules; change both together.
+export const OWNERS = ["Spencer", "Elizabeth", "Shared"];
+
+/**
+ * The box that decides who owns whatever is in box `boxId`: that box, or one it
+ * sits inside, if it has an owner. If several do, the outermost one wins,
+ * because a box's owner covers everything in it.
+ *
+ * This is worked out when needed rather than copied onto each item, so items
+ * added or moved in later are covered without any extra writes.
+ */
+export function owningBox(boxId) {
+  let found = null;
+  const seen = new Set();
+  for (let b = store.boxes.get(boxId); b && !seen.has(b.id); b = store.boxes.get(b.parentBoxId)) {
+    seen.add(b.id);
+    if (b.owner) found = b;
+  }
+  return found;
+}
+/** Who a box or item belongs to, or "" if nobody is set. */
+export const boxOwner = (b) => owningBox(b.id)?.owner || "";
+export const itemOwner = (i) => owningBox(i.boxId)?.owner || i.owner || "";
+
+/**
+ * Taking something out of an owned box shouldn't make it nobody's. If it's
+ * going somewhere with no owner and has none of its own, it keeps the one it had.
+ */
+function keepOwner(rec, owner, destBoxId) {
+  return rec && !rec.owner && owner && !owningBox(destBoxId) ? { owner } : {};
+}
+
 // ---------------- writes ----------------
 
 let onWriteError = (err) => console.error(err);
@@ -160,12 +195,12 @@ export function nextBoxNumber() {
 }
 export const formatCode = (n) => "B" + String(n).padStart(3, "0");
 
-export function addBox({ label, locationId, notes = "" }) {
+export function addBox({ label, locationId, owner = null, notes = "" }) {
   const ref = newRef("boxes");
   const num = nextBoxNumber();
   fire(setDoc(ref, {
     num, code: formatCode(num), label: label.trim(), locationId: locationId || null, parentBoxId: null, full: false,
-    notes: notes.trim(), createdAt: serverTimestamp(), ...stamp(),
+    owner: owner || null, notes: notes.trim(), createdAt: serverTimestamp(), ...stamp(),
   }));
   return ref.id;
 }
@@ -174,7 +209,11 @@ export function updateBox(id, fields) {
 }
 /** Move a box to a place ({ locationId }) or inside another box ({ parentBoxId }). */
 export function moveBox(id, { locationId = null, parentBoxId = null }) {
-  updateBox(id, { locationId: parentBoxId ? null : locationId || null, parentBoxId: parentBoxId || null });
+  const box = store.boxes.get(id);
+  updateBox(id, {
+    locationId: parentBoxId ? null : locationId || null, parentBoxId: parentBoxId || null,
+    ...keepOwner(box, box && boxOwner(box), parentBoxId),
+  });
 }
 export function deleteBox(id) {
   fire(deleteDoc(doc(db, "boxes", id)));
@@ -187,10 +226,10 @@ export function spotFields(spot) {
   return kind === "box" ? { boxId: id, locationId: null } : { boxId: null, locationId: id || null };
 }
 
-export function addItem({ name, qty = 1, fragile = false, notes = "", boxId = null, locationId = null }) {
+export function addItem({ name, qty = 1, fragile = false, owner = null, notes = "", boxId = null, locationId = null }) {
   const ref = newRef("items");
   fire(setDoc(ref, {
-    name: name.trim(), qty: Number(qty) || 1, fragile: !!fragile, notes: notes.trim(),
+    name: name.trim(), qty: Number(qty) || 1, fragile: !!fragile, owner: owner || null, notes: notes.trim(),
     boxId: boxId || null, locationId: boxId ? null : locationId || null,
     createdAt: serverTimestamp(), ...stamp(),
   }));
@@ -201,7 +240,16 @@ export function updateItem(id, fields) {
 }
 export function moveItems(ids, spot) {
   const batch = writeBatch(db);
-  for (const id of ids) batch.update(doc(db, "items", id), { ...spotFields(spot), ...stamp() });
+  const to = spotFields(spot);
+  for (const id of ids) {
+    const item = store.items.get(id);
+    batch.update(doc(db, "items", id), { ...to, ...keepOwner(item, item && itemOwner(item), to.boxId), ...stamp() });
+  }
+  fire(batch.commit());
+}
+export function setItemsOwner(ids, owner) {
+  const batch = writeBatch(db);
+  for (const id of ids) batch.update(doc(db, "items", id), { owner: owner || null, ...stamp() });
   fire(batch.commit());
 }
 export function deleteItem(id) {

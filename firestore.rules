@@ -26,6 +26,11 @@ service cloud.firestore {
         && request.resource.data[field].size() <= max;
     }
 
+    // Missing or null means "no owner set". Same names as OWNERS in public/js/db.js.
+    function ownerOk() {
+      return request.resource.data.get('owner', null) in [null, 'Spencer', 'Elizabeth', 'Shared'];
+    }
+
     match /locations/{id} {
       allow read, delete: if isHousehold();
       allow create, update: if isHousehold()
@@ -35,7 +40,7 @@ service cloud.firestore {
     match /boxes/{id} {
       allow read, delete: if isHousehold();
       allow create, update: if isHousehold()
-        && shortText('code', 12) && shortText('label', 80);
+        && shortText('code', 12) && shortText('label', 80) && ownerOk();
     }
 
     match /items/{id} {
@@ -43,7 +48,8 @@ service cloud.firestore {
       allow create, update: if isHousehold()
         && shortText('name', 200) && request.resource.data.name.size() > 0
         // In a box, or loose in a place.
-        && (request.resource.data.boxId is string || request.resource.data.locationId is string);
+        && (request.resource.data.boxId is string || request.resource.data.locationId is string)
+        && ownerOk();
     }
 
     // Everything else is closed.
